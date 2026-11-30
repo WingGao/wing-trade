@@ -631,7 +631,7 @@ onBeforeUnmount(() => {
         class="status-alert"
       />
 
-      <el-card class="panel">
+      <el-card class="panel" :class="{ 'chart-card-collapsed': !preferences.showDetailChart }">
         <template #header>
           <div class="panel-title chart-heading">
             <div class="chart-title-group">
@@ -658,14 +658,26 @@ onBeforeUnmount(() => {
                 <el-button :type="fundSeriesMode === 'nav' ? 'primary' : 'default'" @click="switchFundSeries('nav')">历史净值</el-button>
               </el-button-group>
             </div>
-            <QuoteBadge :quote="currentQuote" :currency="currency" />
+            <div class="chart-heading-right">
+              <QuoteBadge :quote="currentQuote" :currency="currency" />
+              <el-button
+                size="small"
+                plain
+                :aria-expanded="preferences.showDetailChart"
+                @click="preferences.toggleShowDetailChart"
+              >
+                {{ preferences.showDetailChart ? '收起 ▴' : '展开 ▾' }}
+              </el-button>
+            </div>
           </div>
         </template>
-        <el-alert v-if="marketError" :title="`行情刷新失败：${marketError}；保留最后有效数据作为过期参考。`" type="warning" :closable="false" class="status-alert" />
-        <div class="muted">
-          来源 {{ displayIntraday?.provider ?? '—' }} · 获取 {{ formatDateTime(displayIntraday?.fetchedAt) }}<span v-if="displayIntraday?.isStale || marketError"> · 行情已过期</span>
-        </div>
-        <IntradayChart :data="displayIntraday" />
+        <template v-if="preferences.showDetailChart">
+          <el-alert v-if="marketError" :title="`行情刷新失败：${marketError}；保留最后有效数据作为过期参考。`" type="warning" :closable="false" class="status-alert" />
+          <div class="muted">
+            来源 {{ displayIntraday?.provider ?? '—' }} · 获取 {{ formatDateTime(displayIntraday?.fetchedAt) }}<span v-if="displayIntraday?.isStale || marketError"> · 行情已过期</span>
+          </div>
+          <IntradayChart :data="displayIntraday" />
+        </template>
       </el-card>
 
       <el-card class="panel">
@@ -903,6 +915,9 @@ onBeforeUnmount(() => {
 .detail-head .toolbar { flex-wrap: wrap; }
 .chart-heading, .lot-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .chart-title-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.chart-heading-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.chart-card-collapsed :deep(.el-card__header) { border-bottom: 0; }
+.chart-card-collapsed :deep(.el-card__body) { display: none; padding: 0; }
 .proxy-inline-meta { color: #2563eb; font-weight: 500; }
 .m-series-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 2px; flex-wrap: wrap; }
 .holding-summary {

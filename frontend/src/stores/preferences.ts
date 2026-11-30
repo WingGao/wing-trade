@@ -5,6 +5,7 @@ const SHOW_WATCHLIST_STORAGE_KEY = 'wing-trade:showWatchlist'
 const MERGE_LOTS_BY_PRICE_STORAGE_KEY = 'wing-trade:mergeLotsByPrice'
 const SHOW_STRATEGY_PERCENT_STORAGE_KEY = 'wing-trade:showStrategyPercent'
 const GRAYSCALE_MODE_STORAGE_KEY = 'wing-trade:grayscaleMode'
+const SHOW_DETAIL_CHART_STORAGE_KEY = 'wing-trade:showDetailChart'
 
 /** 将全局黑白模式样式类同步到文档根元素，避免挂在 body 上影响 fixed 定位。 */
 function applyGrayscaleClass(enabled: boolean): void {
@@ -47,6 +48,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
   const mergeLotsByPrice = ref(readStoredBoolean(MERGE_LOTS_BY_PRICE_STORAGE_KEY, true))
   const showStrategyPercent = ref(readStoredBoolean(SHOW_STRATEGY_PERCENT_STORAGE_KEY, true))
   const grayscaleMode = ref(readStoredBoolean(GRAYSCALE_MODE_STORAGE_KEY, false))
+  const showDetailChart = ref(readStoredBoolean(SHOW_DETAIL_CHART_STORAGE_KEY, true))
   const redUp = ref(true)
 
   /** 切换是否显示历史已结清仓位。 */
@@ -74,6 +76,11 @@ export const usePreferencesStore = defineStore('preferences', () => {
     grayscaleMode.value = !grayscaleMode.value
   }
 
+  /** 切换桌面端详情页趋势图卡片的展开或收起状态。 */
+  const toggleShowDetailChart = () => {
+    showDetailChart.value = !showDetailChart.value
+  }
+
   watch(showWatchlist, (next) => {
     writeStoredBoolean(SHOW_WATCHLIST_STORAGE_KEY, next)
   })
@@ -95,17 +102,23 @@ export const usePreferencesStore = defineStore('preferences', () => {
     { immediate: true },
   )
 
+  watch(showDetailChart, (next) => {
+    writeStoredBoolean(SHOW_DETAIL_CHART_STORAGE_KEY, next)
+  })
+
   return {
     includeClosed,
     showWatchlist,
     mergeLotsByPrice,
     showStrategyPercent,
     grayscaleMode,
+    showDetailChart,
     redUp,
     toggleClosed,
     toggleWatchlist,
     toggleMergeLotsByPrice,
     toggleShowStrategyPercent,
     toggleGrayscaleMode,
+    toggleShowDetailChart,
   }
 })
