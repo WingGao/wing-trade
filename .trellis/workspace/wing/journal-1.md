@@ -825,3 +825,25 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 35: 增加全局黑白模式 CSS 滤镜功能
+<!-- trellis-session: v=2 fp=282554ff5327fb94 -->
+
+**Date**: 2026-11-30
+**Task**: 增加全局黑白模式 CSS 滤镜功能
+**Branch**: `master`
+
+### Summary
+
+在 preferences store 中新增 grayscaleMode 状态与 localStorage 持久化，在 html.is-grayscale 应用 grayscale(100%) CSS 滤镜，并在 App.vue 桌面端与移动端顶栏新增快捷切换按钮。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1522ccf` | feat(frontend): 增加全局黑白模式 CSS 滤镜与双端顶栏开关 |
+
+### Status
+
+[OK] **Completed**

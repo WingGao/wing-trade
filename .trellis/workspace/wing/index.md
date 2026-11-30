@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 34
-- **Last Active**: 2026-11-27
+- **Total Sessions**: 35
+- **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~827 | Active |
+| `journal-1.md` | ~849 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 35 | 2026-11-30 | 增加全局黑白模式 CSS 滤镜功能 | `1522ccf` | `master` |
 | 34 | 2026-11-27 | Dashboard 分栏 URL Hash 导航与企微通知红涨绿跌 | `aff1474`, `eae6e71` | `master` |
 | 33 | 2026-11-27 | 卖出配对工作台支持手动关联买入批次 | `ea17ffc` | `master` |
 | 32 | 2026-11-27 | 回本卖出弹窗新增匹配策略切换 | `a135c28` | `master` |
