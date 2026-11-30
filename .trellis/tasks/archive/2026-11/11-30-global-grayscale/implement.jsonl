@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Preferences store state and persistence conventions"}
+{"file": ".trellis/spec/frontend/mobile-high-density.md", "reason": "Mobile topbar zero horizontal overflow contract"}
