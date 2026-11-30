@@ -23,6 +23,16 @@
           />
         </el-select>
         <button type="button" class="m-add-account-btn" title="新建账户" @click="openCreateAccount">+</button>
+        <button
+          type="button"
+          class="m-grayscale-btn"
+          :class="{ 'is-active': preferencesStore.grayscaleMode }"
+          :aria-pressed="preferencesStore.grayscaleMode"
+          :title="preferencesStore.grayscaleMode ? '切换回彩色模式' : '切换为黑白模式'"
+          @click="preferencesStore.toggleGrayscaleMode"
+        >
+          黑白
+        </button>
         <button type="button" class="m-logout-btn" :disabled="loggingOut" @click="handleLogout">
           {{ loggingOut ? '退出中' : '退出' }}
         </button>
@@ -83,6 +93,16 @@
             </el-select>
             <el-button size="small" plain @click="openCreateAccount">+ 新建账户</el-button>
           </div>
+          <el-button
+            size="small"
+            :type="preferencesStore.grayscaleMode ? 'info' : 'default'"
+            :plain="!preferencesStore.grayscaleMode"
+            :aria-pressed="preferencesStore.grayscaleMode"
+            :title="preferencesStore.grayscaleMode ? '切换回彩色模式' : '切换为黑白模式'"
+            @click="preferencesStore.toggleGrayscaleMode"
+          >
+            {{ preferencesStore.grayscaleMode ? '黑白中' : '黑白' }}
+          </el-button>
           <div class="user-meta">
             <span class="user-email">{{ auth.user.displayName || auth.user.email }}</span>
             <el-tag :type="auth.isAdmin ? 'danger' : 'success'" size="small" effect="dark">
@@ -107,12 +127,14 @@ import CreateAccountDialog from './components/CreateAccountDialog.vue'
 import { useAccountsStore } from './stores/accounts'
 import { useAuthStore } from './stores/auth'
 import { useLedgerStore } from './stores/ledger'
+import { usePreferencesStore } from './stores/preferences'
 import { useQuotesStore } from './stores/quotes'
 import { useViewport } from './utils/viewport'
 
 const auth = useAuthStore()
 const accountsStore = useAccountsStore()
 const ledgerStore = useLedgerStore()
+const preferencesStore = usePreferencesStore()
 const quotesStore = useQuotesStore()
 const route = useRoute()
 const router = useRouter()
@@ -227,6 +249,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .topbar-account { display: flex; align-items: center; gap: 8px; }
-.m-account-switcher { width: 126px; }
+.m-account-switcher { width: 110px; }
 .m-add-account-btn { border: 1px solid #d0d7e2; background: #fff; color: #182230; border-radius: 4px; width: 24px; height: 24px; line-height: 20px; font-size: 14px; font-weight: 700; cursor: pointer; padding: 0; }
+.m-grayscale-btn { height: 26px; padding: 0 7px; border: 1px solid #334155; border-radius: 6px; background: transparent; color: #e2e8f0; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.m-grayscale-btn.is-active { background: #e2e8f0; color: #111827; border-color: #e2e8f0; font-weight: 600; }
 </style>

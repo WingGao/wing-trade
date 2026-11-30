@@ -4,6 +4,15 @@ import { ref, watch } from 'vue'
 const SHOW_WATCHLIST_STORAGE_KEY = 'wing-trade:showWatchlist'
 const MERGE_LOTS_BY_PRICE_STORAGE_KEY = 'wing-trade:mergeLotsByPrice'
 const SHOW_STRATEGY_PERCENT_STORAGE_KEY = 'wing-trade:showStrategyPercent'
+const GRAYSCALE_MODE_STORAGE_KEY = 'wing-trade:grayscaleMode'
+
+/** 将全局黑白模式样式类同步到文档根元素，避免挂在 body 上影响 fixed 定位。 */
+function applyGrayscaleClass(enabled: boolean): void {
+  if (typeof document === 'undefined' || !document.documentElement) {
+    return
+  }
+  document.documentElement.classList.toggle('is-grayscale', enabled)
+}
 
 /** 从本地存储读取布尔偏好，缺失或不可用时回退默认值。 */
 function readStoredBoolean(key: string, fallback: boolean): boolean {
@@ -37,6 +46,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
   const showWatchlist = ref(readStoredBoolean(SHOW_WATCHLIST_STORAGE_KEY, true))
   const mergeLotsByPrice = ref(readStoredBoolean(MERGE_LOTS_BY_PRICE_STORAGE_KEY, true))
   const showStrategyPercent = ref(readStoredBoolean(SHOW_STRATEGY_PERCENT_STORAGE_KEY, true))
+  const grayscaleMode = ref(readStoredBoolean(GRAYSCALE_MODE_STORAGE_KEY, false))
   const redUp = ref(true)
 
   /** 切换是否显示历史已结清仓位。 */
@@ -59,6 +69,11 @@ export const usePreferencesStore = defineStore('preferences', () => {
     showStrategyPercent.value = !showStrategyPercent.value
   }
 
+  /** 切换全局页面黑白（灰度）滤镜模式。 */
+  const toggleGrayscaleMode = () => {
+    grayscaleMode.value = !grayscaleMode.value
+  }
+
   watch(showWatchlist, (next) => {
     writeStoredBoolean(SHOW_WATCHLIST_STORAGE_KEY, next)
   })
@@ -71,15 +86,26 @@ export const usePreferencesStore = defineStore('preferences', () => {
     writeStoredBoolean(SHOW_STRATEGY_PERCENT_STORAGE_KEY, next)
   })
 
+  watch(
+    grayscaleMode,
+    (next) => {
+      writeStoredBoolean(GRAYSCALE_MODE_STORAGE_KEY, next)
+      applyGrayscaleClass(next)
+    },
+    { immediate: true },
+  )
+
   return {
     includeClosed,
     showWatchlist,
     mergeLotsByPrice,
     showStrategyPercent,
+    grayscaleMode,
     redUp,
     toggleClosed,
     toggleWatchlist,
     toggleMergeLotsByPrice,
     toggleShowStrategyPercent,
+    toggleGrayscaleMode,
   }
 })
