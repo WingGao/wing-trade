@@ -917,3 +917,25 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 39: 股价图新增日K/周K/月K/季K多周期切换与分层持久化缓存
+<!-- trellis-session: v=2 fp=e8e11b1751ca669e -->
+
+**Date**: 2026-12-01
+**Task**: 股价图新增日K/周K/月K/季K多周期切换与分层持久化缓存
+**Branch**: `master`
+
+### Summary
+
+在个股详情页接入 lightweight-charts 专业 K 线组件，提供分时/日K/周K/月K/季K 5 周期切换（含 MA5/10/20、成交量副图、SSE 末根实时更新与移动端适配）；后端新增 security_chart_cache 持久化缓存表与多源 K 线回退服务，实现休市跨重启零上游请求与故障降级，并同步更新前后端规范。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fc616ab` | feat: 股价图新增日K/周K/月K/季K多周期切换与分层持久化缓存 |
+
+### Status
+
+[OK] **Completed**
