@@ -6,8 +6,8 @@ export interface ManualSellMatchItem {
   matchedQty: string
 }
 
-/** 卖出配对模式：最低优先、自动等量配对或手动关联批次。 */
-export type SellMatchMode = 'LOWEST_PRICE' | 'EQUAL' | 'MANUAL'
+/** 卖出配对模式：最低优先、最高优先、自动等量配对或手动关联批次。 */
+export type SellMatchMode = 'LOWEST_PRICE' | 'HIGHEST_PRICE' | 'EQUAL' | 'MANUAL'
 
 /** 单个可卖批次在手动模式下的勾选与输入草稿。 */
 export interface ManualLotSelection {

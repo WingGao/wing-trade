@@ -1,20 +1,39 @@
-import type { Account, AnalyticsSummary, ApiError, AuthMeRead, AuthUser, DashboardMode, DashboardRead, IntradayRead, InviteUserRead, LotsRead, Position, ProfitSetting, ProfitTarget, Quote, RecalculationRead, RemoteChartPeriod, RequestCodeRead, Security, SecurityCandidate, SecurityChartRead, SellPreview, StrategyImportMode, StrategyRow, StrategyRowInput, StrategyRowUpdate, Trade, TradeUpdate, TradeUpdateRead, WatchlistItem, WatchlistUpdatePayload, WatchlistUpsertPayload, WeComNotificationSetting, WeComNotificationTestResult, WeComNotificationUpdate } from './types'
+import type { Account, AnalyticsSummary, ApiError, AuthMeRead, AuthUser, ClearSecurityTradesRead, DashboardMode, DashboardRead, IntradayRead, InviteUserRead, LotsRead, Position, ProfitSetting, ProfitTarget, Quote, RecalculationRead, RemoteChartPeriod, RequestCodeRead, Security, SecurityCandidate, SecurityChartRead, SellPreview, StrategyImportMode, StrategyRow, StrategyRowInput, StrategyRowUpdate, Trade, TradeImportCommitRead, TradeImportPreviewRead, TradeImportRequestPayload, TradeUpdate, TradeUpdateRead, WatchlistItem, WatchlistUpdatePayload, WatchlistUpsertPayload, WeComNotificationSetting, WeComNotificationTestResult, WeComNotificationUpdate } from './types'
 
 const base = import.meta.env.VITE_API_BASE ?? '/api/v1'
 
 let unauthorizedHandler: (() => void) | null = null
+let actingUserId: string | null = null
 
 /** 注册全局 401 未登录回调，用于清理前端登录态并跳转登录页。 */
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler
 }
 
-/** 统一发送 API 请求（默认携带同源 HttpOnly Cookie）并将领域错误转换为界面可读错误。 */
+/** 设置当前标签页内存级的管理员代管目标用户 ID（由 URL 驱动，不写入跨标签共享存储）。 */
+export function setActingUserId(userId: string | null): void {
+  const normalized = userId?.trim() ?? ''
+  actingUserId = normalized.length > 0 ? normalized : null
+}
+
+/** 读取当前标签页的管理员代管目标用户 ID。 */
+export function getActingUserId(): string | null {
+  return actingUserId
+}
+
+/** 统一发送 API 请求（默认携带同源 HttpOnly Cookie 及代管请求头）并将领域错误转换为界面可读错误。 */
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init.headers as Record<string, string> | undefined) ?? {}),
+  }
+  if (actingUserId && !path.startsWith('/auth/') && !path.startsWith('/admin/')) {
+    headers['X-Acting-User-Id'] = actingUserId
+  }
   const response = await fetch(`${base}${path}`, {
     ...init,
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    headers,
   })
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/auth/')) {
@@ -45,6 +64,8 @@ export const api = {
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   /** 管理员查询系统内全部用户与待激活邀请。 */
   adminUsers: () => request<AuthUser[]>('/admin/users'),
+  /** 管理员按用户 ID 查询单个用户资料，供代管视角初始化展示。 */
+  adminUser: (userId: string) => request<AuthUser>(`/admin/users/${encodeURIComponent(userId)}`),
   /** 管理员按邮箱定向邀请普通用户。 */
   adminInviteUser: (payload: { email: string; displayName?: string | null }) => request<InviteUserRead>('/admin/users/invite', { method: 'POST', body: JSON.stringify(payload) }),
   /** 管理员撤销尚未首登激活的邀请记录。 */
@@ -87,6 +108,15 @@ export const api = {
   previewSell: (payload: Record<string, unknown>) => request<SellPreview>('/trades/sell/preview', { method: 'POST', body: JSON.stringify(payload) }),
   buy: (payload: Record<string, unknown>) => request<Trade>('/trades/buy', { method: 'POST', body: JSON.stringify(payload) }),
   sell: (payload: Record<string, unknown>) => request<Trade>('/trades/sell', { method: 'POST', body: JSON.stringify(payload) }),
+  /** 只读试算个股 CSV 交易批量导入，返回自动费率、卖出配对明细与行级校验错误。 */
+  previewImportTrades: (securityId: string, payload: TradeImportRequestPayload) =>
+    request<TradeImportPreviewRead>(`/securities/${securityId}/trades/import/preview`, { method: 'POST', body: JSON.stringify(payload) }),
+  /** 在单一写事务中原子提交个股 CSV 批量导入交易。 */
+  importTrades: (securityId: string, payload: TradeImportRequestPayload) =>
+    request<TradeImportCommitRead>(`/securities/${securityId}/trades/import`, { method: 'POST', body: JSON.stringify(payload) }),
+  /** 清空指定账户、标的与策略下的全部交易流水、持仓批次、配对与周期。 */
+  clearSecurityTrades: (securityId: string, accountId?: string, strategyId?: string, reason?: string) =>
+    request<ClearSecurityTradesRead>(`/securities/${securityId}/trades?${query({ accountId, strategyId, reason })}`, { method: 'DELETE' }),
   voidTrade: (id: string, reason: string) => request<Trade>(`/trades/${id}/void`, { method: 'POST', body: JSON.stringify({ reason }) }),
   createTarget: (lotId: string, payload: Record<string, unknown>) => request<ProfitTarget>(`/lots/${lotId}/targets`, { method: 'POST', body: JSON.stringify(payload) }),
   updateTarget: (id: string, payload: Record<string, unknown>) => request<ProfitTarget>(`/targets/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),

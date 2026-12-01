@@ -291,13 +291,13 @@ best = pickBetterSolution(best, candidate, priorityLossLotIds)
 
 ### 12.2 签名
 
-- `ManualSellMatchItem = { lotId: string; matchedQty: string }`、`SellMatchMode = 'LOWEST_PRICE' | 'EQUAL' | 'MANUAL'`（位于 `frontend/src/utils/manualSellMatch.ts`）。
+- `ManualSellMatchItem = { lotId: string; matchedQty: string }`、`SellMatchMode = 'LOWEST_PRICE' | 'HIGHEST_PRICE' | 'EQUAL' | 'MANUAL'`（位于 `frontend/src/utils/manualSellMatch.ts`）。
 - `LotTable.vue`：`sell` 事件发出 `LotSellPayload = { qty: string; matches: ManualSellMatchItem[] }`；单批次行传该批次，同价合并组传组内全部 `OPEN` 子批次。
 - `SellMatchDrawer.vue`：可选 prop `initialMatches?: ManualSellMatchItem[]`；有非空 `initialMatches` 打开时自动进入 `MANUAL` 模式并预选对应批次，否则默认进入 `LOWEST_PRICE`（最低优先）模式。
 
 ### 12.3 契约
 
-- **模式切换与防呆**：支持「最低优先 / 自动等量配对 / 手动关联批次」三种模式切换，默认「最低优先」（按买入价从低到高、同价按最近买入优先顺次扣满）；将 `mode` 与手动勾选指纹（`serializeManualSelectionsKey`）纳入 `PreviewInput.key`，任意模式切换、批次勾选、单批数量、总卖出量、价格、时间或费用变化均立即失效旧预览并禁用「确认卖出」。
+- **模式切换与防呆**：支持「最低优先 / 最高优先 / 自动等量配对 / 手动关联批次」四种模式切换，默认「最低优先」（按买入价从低到高、同价按最近买入优先顺次扣满）；「最高优先」按买入价从高到低、同价按最近买入优先顺次扣满；将 `mode` 与手动勾选指纹（`serializeManualSelectionsKey`）纳入 `PreviewInput.key`，任意模式切换、批次勾选、单批数量、总卖出量、价格、时间或费用变化均立即失效旧预览并禁用「确认卖出」。
 - **精确十进制校验**：手动模式合计、差额与总量匹配校验全部使用 `BigInt` 4 位定点数（`QTY_SCALE = 4`），禁止使用 JS `Number` 相加（避免 `0.1 + 0.2 !== 0.3`）；A 股（`allowDecimalQty = false`）限制单批数量为整数，基金/美股支持最多 4 位小数。
 - **快捷交互与自动转手动**：首次勾选批次默认填入该批可用量，输入数量自动勾选；提供单行「填满」、「同步为卖出数量」、「清空选择」；在自动预览（`LOWEST_PRICE` 或 `EQUAL`）结果区提供「转为手动调整」按钮，将自动配对结果直接带入手动模式微调。
 - **重算边界提示**：手动模式明确提示「重新计算时将尽量保留已关联批次，若关联失效则按最低优先重新配对」。
@@ -452,3 +452,16 @@ if (trade.side === 'SELL' && matchesModified.value) {
 - **周期切换与防串台**：股票/ETF/指数支持 `分时 | 日K | 周K | 月K | 季K`（默认 `分时`），切换周期推进 `chartGeneration` 丢弃迟到响应，切换证券重置回 `分时`；场外基金（`OF`）保持既有「盘中估算 / 历史净值」切换，不显示股票 K 线 Tab。
 - **轮询与实时联动**：`分时` 保留 SSE 实时合并与离线 3 秒轮询；切换至 `日K / 周K / 月K / 季K` 时停止 3 秒轮询，K 线视图通过 `mergeQuoteIntoKlineBars` 将 SSE 实时有效报价同步更新至末根同周期 K 线的收盘/最高/最低价。
 - **渲染组件**：`分时` 沿用 `IntradayChart.vue`；`日K / 周K / 月K / 季K` 由基于 `lightweight-charts` 的 `KlineChart.vue` 渲染红涨绿跌蜡烛、MA5/MA10/MA20 均线与底部成交量副图，支持缩放/平移、`ResizeObserver` 自适应与防溢出中文悬浮详情卡；移动端 390×844 保持 5 列紧凑 Tab 且零横向溢出。
+
+## 16. 个股交易 CSV 批量导入契约
+
+### 16.1 适用范围
+
+适用于个股详情面板（`SecurityDetailPanel.vue`）及总览页快速记账（`DashboardPage.vue`，支持查找尚未创建的外部候选证券自动建档后直接导入）的桌面端与移动端「导入交易」入口、`TradeCsvImportDialog.vue` 弹窗、`utils/tradeCsv.ts` 解析与模板工具，以及 `api.previewImportTrades` / `api.importTrades`。
+
+### 16.2 契约
+
+- **表头与示例**：默认标准表头为 `成交时间,买卖方向,成交价格,成交数量,备注`（兼容常见中英文别名与可选费用覆盖列 `佣金,印花税,过户费,其他费用`）。弹窗内展示必填/可选表头说明与按标的类别（A股/美股/基金）生成的示例 CSV，提供下载 UTF-8 BOM `.csv` 模板、复制示例、填入示例、上传 `.csv` 文件与粘贴文本。
+- **匹配策略与费率试算**：整批统一选择「最低优先（默认）」或「最高优先」，通过后端 `preview` 接口试算自动费率（CNY 非基金个股按账户费率计算，CSV 非空费用列优先覆盖，USD/基金默认 0）与卖出配对结果；将 `securityId + accountId + strategyId + matchingMethod + rawCsv` 纳入 `previewSignature`，文本或策略变更后自动失效旧预览（切换策略时若本地无格式错自动重新试算），禁止提交过期试算。
+- **移动端适配**：弹窗宽度 `isMobile ? '94vw' : '880px'`，移动端采用 2 列汇总网格与 `.m-import-list` 紧凑卡片，保证 390×844 视口零横向溢出。
+- **清空个股交易流水**：`SecurityDetailPanel.vue` 在桌面端「持仓批次」操作栏与移动端操作区提供「清空流水」危险按钮，经 `ElMessageBox.confirm` 二次确认并校验切股/切账户代次后调用 `api.clearSecurityTrades`，清空成功后同步刷新批次、交易明细与总览快照。

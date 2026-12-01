@@ -166,12 +166,54 @@ async function mockWorkspaceApi(page: Page) {
     },
   ]
 
+  const closedPosition = {
+    securityId: 'sec-4',
+    market: 'SH',
+    symbol: '600519',
+    name: '贵州茅台',
+    securityType: 'STOCK',
+    currency: 'CNY',
+    strategyId: 'strat-1',
+    remainingQty: '0.0000',
+    remainingCost: '0.0000',
+    averageCost: '0.000000',
+    realizedPnl: '2345.6700',
+    unrealizedPnl: null,
+    unrealizedReturnPct: null,
+    strategyBreakevenPrice: null,
+    fundsRecoveredSurplus: null,
+    lastSellPrice: '1500.000000',
+    lastSellExecutedAt: '2026-11-20T14:30:00+08:00',
+    vsLastSellPct: '1.200000',
+    avgAmplitude20d: '2.100000',
+    avgAmplitudeDays: 20,
+    avgAmplitudeAsOf: '2026-11-24',
+    quote: {
+      symbol: 'SH:600519',
+      securityId: 'sec-4',
+      market: 'SH',
+      currency: 'CNY',
+      lastPrice: '1518.000000',
+      prevClose: '1510.000000',
+      changePct: '0.530000',
+      sourceTime: '2026-11-25T06:00:00Z',
+      fetchedAt: '2026-11-25T06:00:01Z',
+      provider: 'fixture',
+      isStale: false,
+      marketSession: 'regular',
+    },
+    lowestPriceGroup: null,
+    needsRefresh: false,
+  }
+
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url())
     const path = url.pathname.replace('/api/v1', '')
     if (path === '/auth/me') return respondJson(route, { user: adminUser })
     if (path === '/accounts') return respondJson(route, [{ id: 'acc-1', name: 'A股主账户', currency: 'CNY', broker: null }])
     if (path === '/dashboard') {
+      const includeClosed = url.searchParams.get('includeClosed') === 'true'
+      const returnedPositions = includeClosed ? [...positions, closedPosition] : positions
       return respondJson(route, {
         accountId: 'acc-1',
         currency: 'CNY',
@@ -179,7 +221,7 @@ async function mockWorkspaceApi(page: Page) {
         marketSessionOpen: true,
         marketSession: 'regular',
         pollAfterSeconds: 10,
-        positions,
+        positions: returnedPositions,
         pendingRefreshScopes: [],
         summary: {
           currency: 'CNY',
@@ -196,7 +238,7 @@ async function mockWorkspaceApi(page: Page) {
           quotedOpenPositions: 3,
           staleOpenPositions: 0,
         },
-        quotes: positions.map((p) => p.quote),
+        quotes: returnedPositions.map((p) => p.quote),
       })
     }
     if (path === '/securities') {
@@ -359,4 +401,37 @@ test('直接访问带股票 hash 的 dashboard 地址时自动选中对应分栏
   const detail = page.locator('.workspace-detail')
   await expect(detail).toContainText('SZ:300750 宁德时代')
   await expect(page.locator('.ap-list .ap-row.is-active')).toContainText('SZ:300750')
+})
+
+test('活动仓位“显示已清仓”开关可切换展示已清仓标的与历史已实现收益', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockWorkspaceApi(page)
+  await page.goto('/dashboard')
+
+  const rows = page.locator('.ap-list .ap-row')
+  const toggleBtn = page.locator('.ap-toggle-btn', { hasText: '显示已清仓' })
+  await expect(toggleBtn).toBeVisible()
+  await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false')
+  await expect(rows).toHaveCount(3)
+
+  await toggleBtn.click()
+  await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(4)
+  await expect(page.locator('.ap-head-count')).toContainText('3 个未结清持仓 · 1 个已清仓')
+
+  const closedRow = page.locator('.ap-list .ap-row.is-closed')
+  await expect(closedRow).toHaveCount(1)
+  await expect(closedRow).toContainText('SH:600519')
+  await expect(closedRow).toContainText('已清仓')
+  await expect(closedRow).toContainText('+2,345.67')
+  await expect(closedRow).toContainText('历史已实现收益')
+
+  // 按总市值降序时，已清仓无在持市值，应置后而非按 0 排在中间
+  await page.locator('.ap-th-val .ap-sort-btn', { hasText: '总市值' }).click()
+  await expect(rows.nth(3)).toContainText('SH:600519')
+
+  await toggleBtn.click()
+  await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false')
+  await expect(rows).toHaveCount(3)
+  await expect(page.locator('.ap-list .ap-row.is-closed')).toHaveCount(0)
 })

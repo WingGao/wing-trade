@@ -114,14 +114,19 @@ class MatchingService:
         try:
             matching_method = MatchingMethod(method)
         except ValueError as exc:
-            raise ValidationError("matching method must be FIFO, LIFO, EQUAL or LOWEST_PRICE") from exc
+            raise ValidationError(
+                "matching method must be FIFO, LIFO, EQUAL, LOWEST_PRICE or HIGHEST_PRICE"
+            ) from exc
         if matching_method not in {
             MatchingMethod.FIFO,
             MatchingMethod.LIFO,
             MatchingMethod.EQUAL,
             MatchingMethod.LOWEST_PRICE,
+            MatchingMethod.HIGHEST_PRICE,
         }:
-            raise ValidationError("automatic matching requires FIFO, LIFO, EQUAL or LOWEST_PRICE")
+            raise ValidationError(
+                "automatic matching requires FIFO, LIFO, EQUAL, LOWEST_PRICE or HIGHEST_PRICE"
+            )
         eligible = cls._eligible_lots(
             lots,
             sell_executed_at=sell_executed_at,
@@ -133,6 +138,10 @@ class MatchingService:
             # 价格从低到高优先，同价按最近买入优先（稳定排序先按时间降序再按价格升序）。
             ordered = sorted(eligible, key=_lot_sort_key, reverse=True)
             ordered = sorted(ordered, key=_lot_price_key)
+        elif matching_method == MatchingMethod.HIGHEST_PRICE:
+            # 价格从高到低优先，同价按最近买入优先（稳定排序先按时间降序再按价格降序）。
+            ordered = sorted(eligible, key=_lot_sort_key, reverse=True)
+            ordered = sorted(ordered, key=_lot_price_key, reverse=True)
         else:
             ordered = sorted(
                 eligible,
@@ -243,6 +252,22 @@ class MatchingService:
             lots,
             sell_qty,
             method=MatchingMethod.LOWEST_PRICE,
+            sell_executed_at=sell_executed_at,
+        )
+
+    @classmethod
+    def highest_price_preview(
+        cls,
+        lots: Sequence[object],
+        sell_qty: object,
+        *,
+        sell_executed_at: datetime | None = None,
+    ) -> list[MatchRequest]:
+        """按买入价从高到低优先、同价按最近买入优先顺次扣满生成配对请求。"""
+        return cls.auto_preview(
+            lots,
+            sell_qty,
+            method=MatchingMethod.HIGHEST_PRICE,
             sell_executed_at=sell_executed_at,
         )
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api/client'
 import type {
   Account,
@@ -24,6 +24,7 @@ import BuyTradeDialog from './BuyTradeDialog.vue'
 import SellMatchDrawer from './SellMatchDrawer.vue'
 import type { ManualSellMatchItem } from '../utils/manualSellMatch'
 import BreakevenSellDialog from './BreakevenSellDialog.vue'
+import TradeCsvImportDialog from './TradeCsvImportDialog.vue'
 import ProfitTargetDialog from './ProfitTargetDialog.vue'
 import ProfitSettingDialog from './ProfitSettingDialog.vue'
 import FundProxyDialog from './FundProxyDialog.vue'
@@ -99,6 +100,8 @@ const mutationActive = computed(() => activeMutations.value > 0)
 const pageError = ref('')
 const marketError = ref('')
 const buyVisible = ref(false)
+const importVisible = ref(false)
+const clearingTrades = ref(false)
 const buyInitialPrice = ref('')
 const buyInitialQty = ref('')
 const buyInitialStrategyRowId = ref<string | null>(null)
@@ -455,6 +458,7 @@ async function loadPanel(): Promise<void> {
   needsRefresh.value = false
   resolvedStrategyId.value = undefined
   buyVisible.value = false
+  importVisible.value = false
   sellVisible.value = false
   sellInitialQty.value = ''
   sellInitialMatches.value = []
@@ -566,6 +570,63 @@ async function recalculate(): Promise<void> {
 function addTarget(lot: Lot): void {
   selectedLotId.value = lot.id
   targetVisible.value = true
+}
+
+/** 二次确认后清空当前账户下该个股的全部交易流水、持仓批次与配对记录。 */
+async function clearSecurityTrades(): Promise<void> {
+  const currentSecurity = security.value
+  const targetAccountId = accountId.value
+  const targetStrategyId = resolvedStrategyId.value ?? props.strategyId
+  if (!currentSecurity || !targetAccountId || clearingTrades.value) return
+  const targetAccountName = accounts.value.find((item) => item.id === targetAccountId)?.name ?? '当前账户'
+  const securityTitle = `${currentSecurity.market}:${currentSecurity.symbol}${currentSecurity.name ? ` ${currentSecurity.name}` : ''}`
+  const request = generation
+  try {
+    await ElMessageBox.confirm(
+      `确定清空「${securityTitle}」在账户「${targetAccountName}」下的全部交易流水、持仓批次、配对记录及批次止盈目标吗？此操作不可撤销（保留关注设置、个股止盈率与买卖策略表）。`,
+      '清空个股交易流水',
+      {
+        type: 'warning',
+        confirmButtonText: '确认清空',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  if (!alive || request !== generation || security.value?.id !== currentSecurity.id || accountId.value !== targetAccountId) {
+    return
+  }
+  clearingTrades.value = true
+  activeMutations.value += 1
+  invalidateReads()
+  try {
+    const result = await api.clearSecurityTrades(
+      currentSecurity.id,
+      targetAccountId,
+      targetStrategyId,
+      '用户手动清空个股交易流水',
+    )
+    if (result.deletedTrades === 0 && result.deletedLots === 0) {
+      ElMessage.info('该个股在当前账户下暂无交易流水')
+    } else {
+      ElMessage.success(
+        `已清空 ${result.deletedTrades} 笔交易流水（${result.deletedLots} 个批次），可重新导入`,
+      )
+    }
+    if (alive && request === generation) {
+      await reloadLots(true)
+    } else {
+      emit('mutated')
+    }
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '清空交易流水失败')
+  } finally {
+    clearingTrades.value = false
+    activeMutations.value -= 1
+    if (alive && !mutationActive.value) schedulePoll()
+  }
 }
 
 /** 打开买入弹窗，清空或按指定参数预填价格、数量与关联策略档位。 */
@@ -778,6 +839,7 @@ onBeforeUnmount(() => {
           </el-button>
           <el-button :size="embedded ? 'small' : 'default'" :disabled="!security" @click="securityTargetVisible = true">个股止盈设置</el-button>
           <el-button :size="embedded ? 'small' : 'default'" :disabled="!security || !accountId" @click="openBuyDialog()">录入买入</el-button>
+          <el-button :size="embedded ? 'small' : 'default'" :disabled="!security || !accountId" @click="importVisible = true">导入交易</el-button>
           <el-button :size="embedded ? 'small' : 'default'" type="warning" plain :disabled="!security || !accountId || !hasOpenLots" @click="breakevenVisible = true">回本卖出</el-button>
           <el-button :size="embedded ? 'small' : 'default'" type="danger" :disabled="!security || !accountId || !hasOpenLots" @click="openSellDrawer()">卖出配对</el-button>
         </div>
@@ -861,6 +923,7 @@ onBeforeUnmount(() => {
               <el-switch v-model="preferences.mergeLotsByPrice" active-text="按买入价合并" />
               <el-switch v-model="preferences.includeClosed" active-text="显示已结清" />
               <el-button :disabled="!security || !accountId" :loading="rebuilding" @click="recalculate">重新计算</el-button>
+              <el-button type="danger" plain :disabled="!security || !accountId || rebuilding" :loading="clearingTrades" @click="clearSecurityTrades">清空流水</el-button>
             </div>
           </div>
         </template>
@@ -959,6 +1022,7 @@ onBeforeUnmount(() => {
             <el-option v-for="account in matchingAccounts" :key="account.id" :value="account.id" :label="account.name" />
           </el-select>
           <el-button size="small" :disabled="!security || !accountId" @click="openBuyDialog()">录入买入</el-button>
+          <el-button size="small" :disabled="!security || !accountId" @click="importVisible = true">导入交易</el-button>
           <el-button size="small" type="warning" plain :disabled="!security || !accountId || !hasOpenLots" @click="breakevenVisible = true">回本卖出</el-button>
           <el-button size="small" type="danger" :disabled="!security || !accountId || !hasOpenLots" @click="openSellDrawer()">卖出配对</el-button>
           <el-button
@@ -974,6 +1038,7 @@ onBeforeUnmount(() => {
           <el-button v-if="isFund" size="small" :disabled="!security" @click="proxyDialogVisible = true">{{ hasProxyBinding ? '修改跟踪' : '绑定跟踪' }}</el-button>
           <el-button size="small" :disabled="!security" @click="securityTargetVisible = true">个股止盈</el-button>
           <el-button size="small" @click="globalTargetVisible = true">全局止盈</el-button>
+          <el-button size="small" type="danger" plain :disabled="!security || !accountId || rebuilding" :loading="clearingTrades" @click="clearSecurityTrades">清空流水</el-button>
         </div>
       </section>
 
@@ -1108,6 +1173,18 @@ onBeforeUnmount(() => {
       :initial-price="buyInitialPrice"
       :initial-qty="buyInitialQty"
       :initial-strategy-row-id="buyInitialStrategyRowId"
+      @saved="reloadLots(true)"
+    />
+    <TradeCsvImportDialog
+      v-if="security"
+      v-model="importVisible"
+      :security-id="security.id"
+      :security-symbol="security.symbol"
+      :security-label="`${security.market}:${security.symbol}${security.name ? ` ${security.name}` : ''}`"
+      :account-id="accountId"
+      :strategy-id="resolvedStrategyId ?? props.strategyId"
+      :currency="currency"
+      :is-fund="isFund"
       @saved="reloadLots(true)"
     />
     <SellMatchDrawer

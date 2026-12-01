@@ -7,7 +7,11 @@
 ## 2. 签名
 
 - `MatchingService.auto_preview(..., method=MatchingMethod.LOWEST_PRICE)`：按买入价从低到高优先（同价按最近买入优先）顺次扣满。
+- `MatchingService.auto_preview(..., method=MatchingMethod.HIGHEST_PRICE)` / `highest_price_preview(...)`：按买入价从高到低优先（同价按最近买入优先）顺次扣满。
 - `MatchingService.auto_preview(..., method=MatchingMethod.EQUAL)`：最近优先最小覆盖集合内按容量等量分配。
+- `calculate_account_trade_fees(...)` / `resolve_import_trade_fees(...)`（`backend/app/services/account_fees.py`）：纯 Decimal 账户费率自动计算（CNY 非基金个股生效，保留 2 位小数 `ROUND_HALF_UP`，与前端 `accountFees.ts` 同口径），支持 CSV 显式费用字段覆盖。
+- `POST /api/v1/securities/{id}/trades/import/preview`（只读内存试算零写库，返回逐行自动费用、卖出配对明细与行级错误）与 `POST /api/v1/securities/{id}/trades/import`（单事务原子写入，`source=IMPORT` + 统一 `import_batch_id`）。
+- `DELETE /api/v1/securities/{id}/trades?accountId=&strategyId=&reason=`：单事务按外键安全顺序清空目标账户/标的/策略下的交易、批次、配对、批次止盈目标、批次推送去重记录、周期并清除待刷新标记，同时写入 `SECURITY_TRADES_CLEARED` 审计事件；保留证券、关注、个股止盈率、策略表及其他账户/标的数据。
 - `RecalculationService(session, actor=None).rebuild(account_id, security_id, strategy_id)`：调用方拥有单一写事务。
 - `ProfitSettingsService.effective_target(session, lot)`：只读解析批次、个股、全局优先级。
 - `GET/PUT /api/v1/profit-settings`、`GET/PUT /api/v1/securities/{id}/profit-settings`。
@@ -25,6 +29,8 @@
 - lots 响应有 `currency` 与 `quote`，顶层 `realizedPnl` 保持兼容，并与 `summary.realizedPnl` 同口径。Dashboard 的 `summary.marketValue` 与当前估值同源，缺价时为空，空仓为零。
 - 开启 `includeClosed` 时 lots 响应的 `closedTradeDetails` 返回同一账户/证券/策略内全部有效已结清批次的原始买入及每笔有效卖出配对，关闭时为空数组。每行含 `lotId`、`tradeId`、`side`、`executedAt`、`qty`、`originalTradeQty`、`price`、`cashAmount`、`realizedPnl`；时间UTC、时间倒序，数值十进制字符串。买入现金额是含费原始成本，买入收益为空；卖出数量是本批匹配量、现金额是本批分摊净回款、收益是该匹配已实现收益，`originalTradeQty` 只辅助注明原整笔量。不能把整笔卖出重复归到每个批次，也不能用含费单位成本反推原成交价。读取不写库，作废交易不作为有效成交返回。
 - LOWEST_PRICE（最低优先）：按原始买入成交价（缺失回退单位成本）从低到高排序，同价按最近买入时间/创建时间/编号降序，顺次扣满；作为卖出抽屉默认配对方式及重算失效回退规则。
+- HIGHEST_PRICE（最高优先）：按原始买入成交价（缺失回退单位成本）从高到低排序，同价按最近买入时间/创建时间/编号降序，顺次扣满；支持手动卖出抽屉、CSV 批量导入以及重算保留既有有效配对。
+- 个股交易 CSV 批量导入（`TradeImportService`）：仅支持 `LOWEST_PRICE` / `HIGHEST_PRICE` 与**仅追加模式**（导入行按时间升序、同时间买先卖后、原行号稳定排序；成交时间不得早于当前范围已有最新有效交易，且最新有效交易为卖出时不得在同时间戳插入买入）；预览严格只读不隐式创建 `DEFAULT` 策略，提交任一行失败整批回滚。
 - EQUAL：先按最近买入选最小覆盖集合，再按整数尽量均分；容量不足的先扣完，其余继续平分，余股按最近优先。旧小数持仓保留0.0001精度守恒，FIFO/LIFO/LOWEST_PRICE/MANUAL兼容。
 - 重建只清理指定账户/证券/策略的派生匹配、批次与周期，不生成新 Trade、不删审计。重放每笔有效卖出时，优先校验并保留原有 `TradeMatch` 关联（含 `MANUAL`、`EQUAL`、`LOWEST_PRICE`、`FIFO`、`LIFO`）并按最新价格/费用重算分摊成本与收益；若原关联因数量、时间、作废或跨周期而无法匹配，则清空该笔旧配对并回退按 `LOWEST_PRICE` 重新配对。保留旧 lot ID 及明确目标，周期锚定事实产生稳定 ID，失败整笔回滚。
 - 查名每次显式请求访问外部服务，返回候选及可选本地 ID；不隐式落库。外部失败保留本地结果并返回 error。

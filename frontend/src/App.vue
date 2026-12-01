@@ -47,17 +47,25 @@
         </button>
       </div>
     </header>
-    <main class="m-main"><router-view /></main>
+    <div v-if="auth.actingUser" class="m-acting-banner" role="status">
+      <div class="m-acting-info">
+        <span class="m-acting-badge">代管</span>
+        <span class="m-acting-name">{{ actingUserLabel }}</span>
+        <span v-if="auth.actingUser.status === 'DISABLED'" class="m-acting-disabled">已禁用</span>
+      </div>
+      <button type="button" class="m-acting-exit" @click="exitActingMode">返回自己</button>
+    </div>
+    <main class="m-main"><router-view :key="auth.effectiveUserId" /></main>
     <nav class="m-tabbar" aria-label="移动端主导航">
-      <router-link to="/dashboard" class="m-tab-item" :class="{ 'is-active': isNavActive('/dashboard') }">
+      <router-link :to="workspacePath('/dashboard')" class="m-tab-item" :class="{ 'is-active': isNavActive('/dashboard') }">
         <span>总览</span>
         <span class="m-tab-sub">持仓</span>
       </router-link>
-      <router-link to="/trades" class="m-tab-item" :class="{ 'is-active': isNavActive('/trades') }">
+      <router-link :to="workspacePath('/trades')" class="m-tab-item" :class="{ 'is-active': isNavActive('/trades') }">
         <span>流水</span>
         <span class="m-tab-sub">记录</span>
       </router-link>
-      <router-link to="/analytics" class="m-tab-item" :class="{ 'is-active': isNavActive('/analytics') }">
+      <router-link :to="workspacePath('/analytics')" class="m-tab-item" :class="{ 'is-active': isNavActive('/analytics') }">
         <span>复盘</span>
         <span class="m-tab-sub">周期</span>
       </router-link>
@@ -70,9 +78,9 @@
         <div><strong>交易账本</strong><small>Portfolio Journal</small></div>
       </div>
       <el-menu :default-active="route.path" router class="nav" background-color="transparent" text-color="#a7b1c2" active-text-color="#fff">
-        <el-menu-item index="/dashboard">总览 Dashboard</el-menu-item>
-        <el-menu-item index="/trades">交易流水 Trades</el-menu-item>
-        <el-menu-item index="/analytics">复盘分析 Analytics</el-menu-item>
+        <el-menu-item :index="workspacePath('/dashboard')">总览 Dashboard</el-menu-item>
+        <el-menu-item :index="workspacePath('/trades')">交易流水 Trades</el-menu-item>
+        <el-menu-item :index="workspacePath('/analytics')">复盘分析 Analytics</el-menu-item>
         <el-menu-item v-if="auth.isAdmin" index="/admin/users">用户管理 Users</el-menu-item>
       </el-menu>
       <div class="sidebar-foot">账本优先 · 行情仅作参考</div>
@@ -81,7 +89,7 @@
       <el-header class="topbar">
         <div>
           <span class="eyebrow">自托管投资工作台</span>
-          <h1>{{ route.path === '/dashboard' ? '总览' : '交易账本' }}</h1>
+          <h1>{{ normalizedPath === '/dashboard' ? '总览' : '交易账本' }}</h1>
         </div>
         <div class="topbar-user" v-if="auth.user">
           <div class="topbar-account">
@@ -130,7 +138,17 @@
           <el-button size="small" plain :loading="loggingOut" @click="handleLogout">退出登录</el-button>
         </div>
       </el-header>
-      <el-main class="main"><router-view /></el-main>
+      <div v-if="auth.actingUser" class="acting-banner" role="status">
+        <div class="acting-banner-left">
+          <el-tag type="warning" effect="dark" size="small">管理员代管视角</el-tag>
+          <span>
+            正在查看并操作：<strong>{{ actingUserLabel }}</strong>（{{ auth.actingUser.email }}）
+          </span>
+          <el-tag v-if="auth.actingUser.status === 'DISABLED'" type="danger" size="small">已禁用</el-tag>
+        </div>
+        <el-button size="small" type="warning" plain @click="exitActingMode">返回我的账户</el-button>
+      </div>
+      <el-main class="main"><router-view :key="auth.effectiveUserId" /></el-main>
     </el-container>
   </el-container>
   <CreateAccountDialog v-if="auth.user" v-model="createAccountVisible" :default-currency="createDefaultCurrency" />
@@ -149,13 +167,16 @@ import { useAuthStore } from './stores/auth'
 import { useLedgerStore } from './stores/ledger'
 import { usePreferencesStore } from './stores/preferences'
 import { useQuotesStore } from './stores/quotes'
+import { useWatchlistStore } from './stores/watchlist'
 import { useViewport } from './utils/viewport'
+import { buildWorkspacePath, stripActingPrefix } from './utils/workspaceRoute'
 
 const auth = useAuthStore()
 const accountsStore = useAccountsStore()
 const ledgerStore = useLedgerStore()
 const preferencesStore = usePreferencesStore()
 const quotesStore = useQuotesStore()
+const watchlistStore = useWatchlistStore()
 const route = useRoute()
 const router = useRouter()
 const { isMobile } = useViewport()
@@ -166,13 +187,27 @@ const createDefaultCurrency = ref<Currency>('USD')
 let accountSwitchSequence = 0
 
 const isPublicRoute = computed(() => Boolean(route.meta.public))
+/** 剥离代管前缀后的规范业务路径。 */
+const normalizedPath = computed(() => stripActingPrefix(route.path))
 /** 计算当前页面标题，供移动端极简顶栏展示。 */
-const pageTitle = computed(() => (route.path === '/dashboard' ? '总览' : String(route.meta.title ?? '交易账本')))
+const pageTitle = computed(() => (normalizedPath.value === '/dashboard' ? '总览' : String(route.meta.title ?? '交易账本')))
+/** 当前正在代管的目标用户展示名。 */
+const actingUserLabel = computed(() => auth.actingUser?.displayName || auth.actingUser?.email || '')
+
+/** 构造在当前代管上下文下保留 /u/:userId 前缀的业务导航路径。 */
+function workspacePath(path: string): string {
+  return buildWorkspacePath(path, auth.actingUser?.id)
+}
 
 /** 判断底部导航项是否处于当前激活路由。 */
 function isNavActive(path: string): boolean {
-  if (path === '/dashboard') return route.path === '/dashboard' || route.path.startsWith('/security/')
-  return route.path === path
+  if (path === '/dashboard') return normalizedPath.value === '/dashboard' || normalizedPath.value.startsWith('/security/')
+  return normalizedPath.value === path
+}
+
+/** 从管理员代管视角一键返回管理员自己的总览页。 */
+async function exitActingMode(): Promise<void> {
+  await router.push('/dashboard')
 }
 
 /** 按当前涨幅降序挑出目标账户的第一个有效活动持仓，与详情页活动仓位列表排序一致。 */
@@ -195,18 +230,18 @@ function pickFirstActivePosition(positions: DashboardPosition[]): DashboardPosit
 /** 切换全局资金账户；若当前停留在个股详情页，则跳转到目标账户的第一个持仓详情（无持仓时回到总览）。 */
 async function handleAccountChange(accountId: string): Promise<void> {
   accountsStore.setActiveAccount(accountId)
-  if (!route.path.startsWith('/security/')) return
+  if (!normalizedPath.value.startsWith('/security/')) return
   const requestId = ++accountSwitchSequence
   const snapshot = await ledgerStore.loadDashboard({
     accountId,
-    includeClosed: false,
+    includeClosed: preferencesStore.includeClosed,
     mode: 'cache',
   })
-  if (requestId !== accountSwitchSequence || !route.path.startsWith('/security/')) return
+  if (requestId !== accountSwitchSequence || !normalizedPath.value.startsWith('/security/')) return
   const first = snapshot ? pickFirstActivePosition(snapshot.positions) : null
   if (first?.market && first?.symbol) {
     await router.push({
-      path: `/security/${first.market}/${first.symbol}`,
+      path: workspacePath(`/security/${first.market}/${first.symbol}`),
       query: {
         accountId,
         strategyId: first.strategyId,
@@ -214,7 +249,7 @@ async function handleAccountChange(accountId: string): Promise<void> {
     })
     return
   }
-  await router.push('/dashboard')
+  await router.push(workspacePath('/dashboard'))
 }
 
 /** 打开新建资金账户弹窗，若当前尚无美元账户则默认推荐 USD。 */
@@ -230,13 +265,20 @@ function openEditAccount(): void {
   editAccountVisible.value = true
 }
 
+/** 清空当前工作台用户级前端缓存与 SSE 连接。 */
+function resetWorkspaceStores(): void {
+  quotesStore.reset()
+  accountsStore.reset()
+  ledgerStore.reset()
+  watchlistStore.clear()
+}
+
 /** 处理主动退出登录并返回登录页。 */
 async function handleLogout(): Promise<void> {
   loggingOut.value = true
   try {
     await auth.logout()
-    quotesStore.reset()
-    accountsStore.reset()
+    resetWorkspaceStores()
     await router.replace('/login')
   } finally {
     loggingOut.value = false
@@ -244,14 +286,16 @@ async function handleLogout(): Promise<void> {
 }
 
 watch(
-  () => auth.user?.id,
-  (userId) => {
-    if (userId) {
-      void accountsStore.loadAccounts()
+  () => (auth.contextReady ? auth.effectiveUserId : ''),
+  (effectiveUserId, previousEffectiveUserId) => {
+    if (effectiveUserId) {
+      if (previousEffectiveUserId && previousEffectiveUserId !== effectiveUserId) {
+        resetWorkspaceStores()
+      }
+      void accountsStore.loadAccounts(true)
       quotesStore.connect()
-    } else {
-      quotesStore.reset()
-      accountsStore.reset()
+    } else if (!auth.user) {
+      resetWorkspaceStores()
     }
   },
   { immediate: true },
@@ -260,8 +304,7 @@ watch(
 onMounted(() => {
   setUnauthorizedHandler(() => {
     auth.clearAuth()
-    quotesStore.reset()
-    accountsStore.reset()
+    resetWorkspaceStores()
     if (router.currentRoute.value.path !== '/login') {
       void router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
     }
@@ -280,4 +323,12 @@ onBeforeUnmount(() => {
 .m-add-account-btn { border: 1px solid #d0d7e2; background: #fff; color: #182230; border-radius: 4px; width: 24px; height: 24px; line-height: 20px; font-size: 14px; font-weight: 700; cursor: pointer; padding: 0; }
 .m-grayscale-btn { height: 26px; padding: 0 7px; border: 1px solid #334155; border-radius: 6px; background: transparent; color: #e2e8f0; font-size: 11px; cursor: pointer; white-space: nowrap; }
 .m-grayscale-btn.is-active { background: #e2e8f0; color: #111827; border-color: #e2e8f0; font-weight: 600; }
+.acting-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 20px; background: #fff7e6; border-bottom: 1px solid #ffd591; color: #874d00; font-size: 13px; }
+.acting-banner-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.m-acting-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: #fff7e6; border-bottom: 1px solid #ffd591; color: #874d00; font-size: 12px; max-width: 100%; box-sizing: border-box; }
+.m-acting-info { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.m-acting-badge { flex-shrink: 0; padding: 1px 5px; border-radius: 4px; background: #d46b08; color: #fff; font-size: 11px; font-weight: 600; }
+.m-acting-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.m-acting-disabled { flex-shrink: 0; padding: 1px 4px; border-radius: 4px; background: #fff1f0; border: 1px solid #ffa39e; color: #cf1322; font-size: 10px; }
+.m-acting-exit { flex-shrink: 0; border: 1px solid #d46b08; background: #fff; color: #ad4e00; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; white-space: nowrap; }
 </style>

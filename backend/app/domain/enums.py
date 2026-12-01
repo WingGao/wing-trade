@@ -47,10 +47,13 @@ class CalcBasis(_ValueEnum):
 
 
 class MatchingMethod(_ValueEnum):
+    """卖出批次匹配策略枚举。"""
+
     FIFO = "FIFO"
     LIFO = "LIFO"
     EQUAL = "EQUAL"
     LOWEST_PRICE = "LOWEST_PRICE"
+    HIGHEST_PRICE = "HIGHEST_PRICE"
     MANUAL = "MANUAL"
 
 

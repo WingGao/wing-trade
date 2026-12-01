@@ -30,17 +30,20 @@ const props = withDefaults(defineProps<{
   activeKey?: string | null
   pendingScopes?: PositionRefreshScope[]
   unlistedScopes?: PositionRefreshScope[]
+  showClosed?: boolean
 }>(), {
   accountId: '',
   loading: false,
   activeKey: null,
   pendingScopes: () => [],
   unlistedScopes: () => [],
+  showClosed: false,
 })
 
 const emit = defineEmits<{
   (e: 'select', position: DashboardPosition): void
   (e: 'recalculate', scope: PositionRefreshScope): void
+  (e: 'update:showClosed', value: boolean): void
 }>()
 
 const filterTab = ref<PositionFilterTab>('all')
@@ -66,9 +69,9 @@ function rowScope(position: DashboardPosition): PositionRefreshScope {
   }
 }
 
-/** 计算持仓当前展示总市值（数值），空仓关注行或缺失有效行情时返回空值。 */
+/** 计算持仓当前展示总市值（数值），空仓关注行、已清仓行或缺失有效行情时返回空值。 */
 function positionMarketValueNum(position: DashboardPosition): number | null {
-  if (position.isWatchlistOnly) return null
+  if (position.isWatchlistOnly || isClosedPosition(position)) return null
   const price = position.quote?.lastPrice
   if (price === null || price === undefined || price === '') return null
   const qty = Number(position.remainingQty)
@@ -90,6 +93,16 @@ function parseFiniteNumber(raw: string | null | undefined): number | null {
   const parsed = Number(raw)
   return Number.isFinite(parsed) ? parsed : null
 }
+
+/** 判断持仓行是否为非空仓关注类的已清仓仓位（剩余数量小于等于 0）。 */
+function isClosedPosition(position: DashboardPosition): boolean {
+  if (position.isWatchlistOnly) return false
+  const qty = parseFiniteNumber(position.remainingQty)
+  return qty !== null && qty <= 0
+}
+
+/** 统计当前列表中的已清仓标的数，供标题栏展示补充计数。 */
+const closedCount = computed(() => props.positions.reduce((total, pos) => total + (isClosedPosition(pos) ? 1 : 0), 0))
 
 /** 判断持仓是否命中“低批盈利”筛选条件。 */
 function isLowestProfit(position: DashboardPosition): boolean {
@@ -168,6 +181,11 @@ function sortArrow(field: PositionSortField): string {
 /** 切换标准与紧凑行高视图。 */
 function toggleCompactMode(): void {
   compactMode.value = !compactMode.value
+}
+
+/** 切换是否显示历史已清仓仓位，通知父页面重新拉取含已清仓数据的快照。 */
+function toggleShowClosed(): void {
+  emit('update:showClosed', !props.showClosed)
 }
 
 /** 返回经过筛选、代码/名称搜索和当前排序后的活动仓位列表。 */
@@ -254,17 +272,32 @@ defineExpose({
     <div class="ap-head">
       <div class="ap-head-title">
         <strong>活动仓位</strong>
-        <span class="ap-head-count">{{ totalOpenPositions }} 个未结清持仓</span>
+        <span class="ap-head-count">
+          {{ totalOpenPositions }} 个未结清持仓<template v-if="closedCount > 0"> · {{ closedCount }} 个已清仓</template>
+        </span>
       </div>
-      <button
-        type="button"
-        :class="['ap-compact-btn', { 'is-active': compactMode }]"
-        :aria-pressed="compactMode"
-        @click="toggleCompactMode"
-      >
-        <span class="ap-compact-icon" aria-hidden="true">☰</span>
-        <span>紧凑</span>
-      </button>
+      <div class="ap-head-actions">
+        <button
+          type="button"
+          :class="['ap-toggle-btn', { 'is-active': showClosed }]"
+          :aria-pressed="showClosed"
+          @click="toggleShowClosed"
+        >
+          <span class="ap-toggle-track" aria-hidden="true">
+            <span class="ap-toggle-thumb" />
+          </span>
+          <span>显示已清仓</span>
+        </button>
+        <button
+          type="button"
+          :class="['ap-compact-btn', { 'is-active': compactMode }]"
+          :aria-pressed="compactMode"
+          @click="toggleCompactMode"
+        >
+          <span class="ap-compact-icon" aria-hidden="true">☰</span>
+          <span>紧凑</span>
+        </button>
+      </div>
     </div>
 
     <div class="ap-controls">
@@ -396,7 +429,7 @@ defineExpose({
       <article
         v-for="row in visiblePositions"
         :key="rowKey(row)"
-        :class="['ap-row', { 'is-active': activeKey === rowKey(row), 'is-watchlist-only': row.isWatchlistOnly, 'is-buy-hit': row.hitBuyTarget }]"
+        :class="['ap-row', { 'is-active': activeKey === rowKey(row), 'is-watchlist-only': row.isWatchlistOnly, 'is-closed': isClosedPosition(row), 'is-buy-hit': row.hitBuyTarget }]"
         @click="handleSelect(row)"
       >
         <div class="ap-row-grid">
@@ -407,6 +440,7 @@ defineExpose({
               </a>
               <span v-if="row.isWatchlist" class="ap-watch-star" :title="row.watchlistNote || '已关注'">★</span>
               <span v-if="row.isWatchlistOnly" class="ap-watch-badge">空仓关注</span>
+              <span v-else-if="isClosedPosition(row)" class="ap-closed-badge">已清仓</span>
               <span v-if="row.hitBuyTarget" class="ap-hit-badge">到买回价</span>
             </div>
             <div v-if="row.name" class="ap-sec-name" :title="row.name">{{ row.name }}</div>
@@ -416,6 +450,13 @@ defineExpose({
                 <span v-if="row.alertEnabled" class="ap-alert-dot" title="已开启企微到价提醒">🔔</span>
               </template>
               <span v-else class="ap-muted">未设买回价</span>
+            </div>
+            <div v-else-if="isClosedPosition(row)" class="ap-sec-holding num">
+              <template v-if="row.isWatchlist && row.targetBuyPrice">
+                买回 {{ formatCompactMoney(row.targetBuyPrice, row.currency ?? currency, priceDigits(row, 2)) }}
+                <span v-if="row.alertEnabled" class="ap-alert-dot" title="已开启企微到价提醒">🔔</span>
+              </template>
+              <span v-else class="ap-muted">已全部结清</span>
             </div>
             <div v-else class="ap-sec-holding num">
               {{ formatQuantity(row.remainingQty, row) }}{{ quantityUnit(row) }} · 均 {{ formatCompactMoney(row.averageCost, row.currency ?? currency, priceDigits(row, 2)) }}
@@ -442,6 +483,20 @@ defineExpose({
                 <span :class="['ap-lowest-pnl', trendClass(row.realizedPnl)]">
                   {{ formatSignedMoney(row.realizedPnl, row.currency ?? currency, 2) }}
                 </span>
+              </div>
+            </template>
+            <template v-else-if="isClosedPosition(row)">
+              <div :class="['ap-mv', trendClass(row.realizedPnl)]">
+                {{ formatSignedMoney(row.realizedPnl, row.currency ?? currency, 2) }}
+              </div>
+              <div class="ap-pnl-line">
+                <span v-if="row.isWatchlist && row.targetBuyPrice" :class="['ap-pnl-pct', row.hitBuyTarget ? 'ap-hit-text' : trendClass(row.vsTargetBuyPct)]">
+                  距买回 {{ formatSignedPercent(row.vsTargetBuyPct) }}
+                </span>
+                <span v-else class="ap-muted">历史已实现收益</span>
+              </div>
+              <div class="ap-lowest-line">
+                <span class="ap-muted">持仓 0{{ quantityUnit(row) }}</span>
               </div>
             </template>
             <template v-else>
@@ -591,6 +646,18 @@ defineExpose({
   font-weight: 600;
 }
 
+.ap-closed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 600;
+}
+
 .ap-hit-badge {
   display: inline-flex;
   align-items: center;
@@ -617,6 +684,10 @@ defineExpose({
   background: #fafcff;
 }
 
+.ap-row.is-closed {
+  background: #f8fafc;
+}
+
 .ap-row.is-buy-hit {
   border-left: 3px solid #ef4444;
 }
@@ -632,7 +703,8 @@ defineExpose({
 .ap-head-title {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-width: 0;
 }
 
@@ -645,6 +717,70 @@ defineExpose({
 .ap-head-count {
   font-size: 12px;
   color: #7d899b;
+}
+
+.ap-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ap-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #fff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ap-toggle-btn:hover {
+  background: #f8fafc;
+}
+
+.ap-toggle-btn.is-active {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.ap-toggle-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.ap-toggle-btn.is-active .ap-toggle-track {
+  background: #2563eb;
+}
+
+.ap-toggle-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transform: translateX(2px);
+  transition: transform 0.15s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+}
+
+.ap-toggle-btn.is-active .ap-toggle-thumb {
+  transform: translateX(12px);
 }
 
 .ap-compact-btn {
@@ -1085,6 +1221,8 @@ defineExpose({
 
   .ap-head {
     padding: 8px 10px 6px;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .ap-head-title strong {
@@ -1093,6 +1231,14 @@ defineExpose({
 
   .ap-head-count {
     font-size: 11px;
+  }
+
+  .ap-toggle-btn,
+  .ap-compact-btn {
+    height: 24px;
+    padding: 0 6px;
+    font-size: 11px;
+    gap: 4px;
   }
 
   .ap-controls {

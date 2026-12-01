@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
-from app.domain.enums import UserRole
+from app.domain.enums import UserRole, UserStatus
 from app.domain.exceptions import (
     AccountCurrencyMismatchError,
     EntityNotFoundError,
@@ -23,6 +23,10 @@ from app.domain.markets import currency_for_market
 from app.models.auth import User
 from app.models.ledger import Account, Lot, ProfitTarget, Strategy, Trade
 from app.services.auth import AuthService
+
+ACTING_USER_HEADER = "X-Acting-User-Id"
+ACTING_USER_QUERY_PARAM = "actingUserId"
+_ACTING_ALLOWED_STATUSES = frozenset({UserStatus.ACTIVE.value, UserStatus.DISABLED.value})
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -60,8 +64,42 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+def resolve_acting_user(
+    session: Session,
+    current_user: User,
+    target_user_id: str | None,
+) -> User:
+    """校验并返回业务接口的有效主体用户：普通用户仅限本人，管理员可代管已激活或已禁用用户。"""
+    normalized = (target_user_id or "").strip()
+    if not normalized or normalized == current_user.id:
+        return current_user
+    if current_user.role != UserRole.ADMIN.value:
+        raise ForbiddenError("仅管理员可访问其他用户的账户")
+    target = session.get(User, normalized)
+    if target is None:
+        raise EntityNotFoundError("目标用户不存在", details={"user_id": normalized})
+    if target.status not in _ACTING_ALLOWED_STATUSES:
+        raise ValidationError(
+            "待激活用户尚未初始化账户，无法进入访问",
+            details={"user_id": normalized, "status": target.status},
+        )
+    return target
+
+
+def get_effective_user(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> User:
+    """解析请求级有效业务用户，优先读取代管请求头，缺失时回退查询参数 actingUserId。"""
+    raw_target = request.headers.get(ACTING_USER_HEADER)
+    if not raw_target:
+        raw_target = request.query_params.get(ACTING_USER_QUERY_PARAM)
+    return resolve_acting_user(session, current_user, raw_target)
+
+
 def request_actor(current_user: User = Depends(get_current_user)) -> str:
-    """返回用于审计日志记录的当前登录用户邮箱。"""
+    """返回用于审计日志记录的真实登录操作人邮箱（不受代管视角影响）。"""
     return current_user.email
 
 

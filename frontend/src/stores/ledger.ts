@@ -96,5 +96,13 @@ export const useLedgerStore = defineStore('ledger', () => {
     trades.value = await api.trades()
   }
 
-  return { dashboard, positions, summary, trades, loading, error, loadDashboard, loadTrades, invalidateDashboard }
+  /** 退出登录或切换有效用户视角时清空首页快照与交易缓存。 */
+  function reset() {
+    invalidateDashboard()
+    dashboard.value = null
+    trades.value = []
+    error.value = ''
+  }
+
+  return { dashboard, positions, summary, trades, loading, error, loadDashboard, loadTrades, invalidateDashboard, reset }
 })

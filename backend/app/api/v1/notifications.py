@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_db, get_effective_user
 from app.api.schemas.notification import WeComNotificationTestRequest, WeComNotificationUpdate
 from app.api.utils import begin_write, finish_write
 from app.models.auth import User
@@ -33,26 +33,26 @@ def set_wecom_channel(channel: PushChannel) -> None:
 
 @router.get("/wecom")
 def get_wecom_notification_config(
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """读取当前登录用户的企业微信 Webhook 脱敏配置。"""
-    return NotificationConfigService.get_wecom_config(session, current_user.id)
+    """读取当前有效用户的企业微信 Webhook 脱敏配置。"""
+    return NotificationConfigService.get_wecom_config(session, effective_user.id)
 
 
 @router.put("/wecom")
 def save_wecom_notification_config(
     payload: WeComNotificationUpdate,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """保存、更新或清空当前登录用户的企业微信 Webhook 配置。"""
+    """保存、更新或清空当前有效用户的企业微信 Webhook 配置。"""
     begin_write(session)
     try:
         webhook_provided = "webhook_url" in payload.model_fields_set
         result = NotificationConfigService.save_wecom_config(
             session,
-            current_user.id,
+            effective_user.id,
             enabled=payload.enabled,
             webhook_url=payload.webhook_url,
             webhook_url_provided=webhook_provided,
@@ -67,10 +67,10 @@ def save_wecom_notification_config(
 @router.post("/wecom/test")
 async def test_wecom_notification(
     payload: WeComNotificationTestRequest | None = Body(default=None),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """向当前用户的企业微信群机器人发送一条测试消息以验证配置连通性。"""
+    """向当前有效用户的企业微信群机器人发送一条测试消息以验证配置连通性。"""
     from datetime import UTC, datetime
 
     from app.services.notifications.formatter import format_test_markdown
@@ -78,10 +78,10 @@ async def test_wecom_notification(
     override_url = payload.webhook_url if payload is not None else None
     target_url = NotificationConfigService.resolve_test_webhook_url(
         session,
-        current_user.id,
+        effective_user.id,
         webhook_url_override=override_url,
     )
-    user_label = (current_user.display_name or "").strip() or current_user.email
+    user_label = (effective_user.display_name or "").strip() or effective_user.email
     content = format_test_markdown(user_label=user_label, sent_at=datetime.now(UTC))
     channel = get_wecom_channel()
     await asyncio.to_thread(channel.send_markdown, target_url, content)

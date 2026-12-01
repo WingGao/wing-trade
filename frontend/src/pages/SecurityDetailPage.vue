@@ -5,17 +5,22 @@ import type { Currency, DashboardPosition, PositionRefreshScope } from '../api/t
 import ActivePositionList from '../components/ActivePositionList.vue'
 import SecurityDetailPanel from '../components/SecurityDetailPanel.vue'
 import { useAccountsStore } from '../stores/accounts'
+import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
+import { usePreferencesStore } from '../stores/preferences'
 import { useQuotesStore } from '../stores/quotes'
 import { formatMoney, formatSignedPercent, priceDigits, trendClass } from '../utils/format'
 import { refreshPosition } from '../utils/recalculate'
 import { projectDashboardWithQuotes } from '../utils/valuation'
 import { useViewport } from '../utils/viewport'
+import { buildWorkspacePath } from '../utils/workspaceRoute'
 
 const route = useRoute()
 const router = useRouter()
 const accountsStore = useAccountsStore()
+const auth = useAuthStore()
 const ledger = useLedgerStore()
+const preferences = usePreferencesStore()
 const quotesStore = useQuotesStore()
 const { isMobile } = useViewport()
 
@@ -65,11 +70,11 @@ function isCurrentPosition(position: DashboardPosition): boolean {
   )
 }
 
-/** 从详情页活动仓位列表切换到目标个股，并保留当前账户与策略范围。 */
+/** 从详情页活动仓位列表切换到目标个股，并保留当前账户、策略与代管用户范围。 */
 function switchPosition(position: DashboardPosition): void {
   if (!position.market || !position.symbol || isCurrentPosition(position)) return
   void router.push({
-    path: `/security/${position.market}/${position.symbol}`,
+    path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id),
     query: {
       accountId: currentAccountId.value || ledger.dashboard?.accountId || undefined,
       strategyId: position.strategyId,
@@ -83,7 +88,7 @@ function ensureActivePositions(targetAccountId = currentAccountId.value): void {
   if (ledger.dashboard?.accountId === targetAccountId) return
   void ledger.loadDashboard({
     accountId: targetAccountId,
-    includeClosed: false,
+    includeClosed: preferences.includeClosed,
     mode: 'cache',
   })
 }
@@ -101,7 +106,7 @@ function handlePanelMutated(): void {
   ledger.invalidateDashboard()
   void ledger.loadDashboard({
     accountId: target,
-    includeClosed: false,
+    includeClosed: preferences.includeClosed,
     mode: 'auto',
   })
 }
@@ -117,7 +122,7 @@ async function handleListRecalculate(scope: PositionRefreshScope): Promise<void>
     reload: async () => {
       const result = await ledger.loadDashboard({
         accountId: scope.accountId,
-        includeClosed: false,
+        includeClosed: preferences.includeClosed,
         mode: 'auto',
       })
       return Boolean(result)
@@ -136,6 +141,20 @@ watch(
   },
   { immediate: true },
 )
+
+watch(
+  () => preferences.includeClosed,
+  (nextIncludeClosed) => {
+    const target = currentAccountId.value || ledger.dashboard?.accountId
+    if (!target) return
+    ledger.invalidateDashboard()
+    void ledger.loadDashboard({
+      accountId: target,
+      includeClosed: nextIncludeClosed,
+      mode: 'auto',
+    })
+  },
+)
 </script>
 
 <template>
@@ -143,8 +162,9 @@ watch(
     <div :class="['detail-layout', { 'detail-layout--with-aside': activePositions.length > 0 }]">
       <aside v-if="activePositions.length" class="detail-pos-aside" aria-label="活动仓位快速切换">
         <ActivePositionList
+          v-model:show-closed="preferences.includeClosed"
           :positions="activePositions"
-          :total-open-positions="activePositions.length"
+          :total-open-positions="ledger.dashboard?.summary.totalOpenPositions ?? activePositions.length"
           :currency="currency"
           :account-id="currentAccountId || ledger.dashboard?.accountId || ''"
           :active-key="currentPositionKey"

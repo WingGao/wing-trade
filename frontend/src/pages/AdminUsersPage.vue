@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>用户与邀请管理</h2>
-        <div class="muted">仅管理员可邀请新用户；各用户的交易账本与止盈配置完全隔离。</div>
+        <div class="muted">仅管理员可邀请新用户；普通用户之间账本与止盈配置完全隔离，管理员可进入已激活或已禁用用户的账户代为查看与管理。</div>
       </div>
       <el-button :loading="loading" @click="loadUsers">刷新列表</el-button>
     </div>
@@ -64,38 +64,49 @@
         <el-table-column label="创建时间" min-width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
-            <span v-if="row.isDefaultAdmin || row.id === auth.user?.id" class="muted">
-              当前/默认管理员
-            </span>
-            <el-button
-              v-else-if="row.status === 'INVITED'"
-              type="danger"
-              link
-              :loading="busyUserId === row.id"
-              @click="handleRevokeInvite(row)"
-            >
-              撤销邀请
-            </el-button>
-            <el-button
-              v-else-if="row.status === 'ACTIVE'"
-              type="warning"
-              link
-              :loading="busyUserId === row.id"
-              @click="handleToggleStatus(row, 'DISABLED')"
-            >
-              禁用账号
-            </el-button>
-            <el-button
-              v-else
-              type="success"
-              link
-              :loading="busyUserId === row.id"
-              @click="handleToggleStatus(row, 'ACTIVE')"
-            >
-              重新启用
-            </el-button>
+            <div class="action-cell">
+              <a
+                v-if="canEnterAccount(row)"
+                :href="userWorkspaceHref(row.id)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="enter-account-link"
+              >
+                进入账户
+              </a>
+              <span v-if="row.isDefaultAdmin || row.id === auth.user?.id" class="muted">
+                当前/默认管理员
+              </span>
+              <el-button
+                v-else-if="row.status === 'INVITED'"
+                type="danger"
+                link
+                :loading="busyUserId === row.id"
+                @click="handleRevokeInvite(row)"
+              >
+                撤销邀请
+              </el-button>
+              <el-button
+                v-else-if="row.status === 'ACTIVE'"
+                type="warning"
+                link
+                :loading="busyUserId === row.id"
+                @click="handleToggleStatus(row, 'DISABLED')"
+              >
+                禁用账号
+              </el-button>
+              <el-button
+                v-else
+                type="success"
+                link
+                :loading="busyUserId === row.id"
+                @click="handleToggleStatus(row, 'ACTIVE')"
+              >
+                重新启用
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -105,6 +116,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api/client'
 import type { AuthUser, UserStatus } from '../api/types'
@@ -112,12 +124,24 @@ import { useAuthStore } from '../stores/auth'
 import { formatDateTime } from '../utils/format'
 
 const auth = useAuthStore()
+const router = useRouter()
 const users = ref<AuthUser[]>([])
 const loading = ref(false)
 const inviting = ref(false)
 const busyUserId = ref<string | null>(null)
 const inviteEmail = ref('')
 const inviteDisplayName = ref('')
+
+/** 判断管理员是否可进入指定用户的代管工作台（仅允许非本人的已激活或已禁用用户）。 */
+function canEnterAccount(target: AuthUser): boolean {
+  if (target.id === auth.user?.id) return false
+  return target.status === 'ACTIVE' || target.status === 'DISABLED'
+}
+
+/** 生成目标用户代管工作台的新标签页访问 URL。 */
+function userWorkspaceHref(userId: string): string {
+  return router.resolve(`/u/${encodeURIComponent(userId)}/dashboard`).href
+}
 
 /** 将用户状态码转换为中文标签文本。 */
 function statusLabel(status: UserStatus): string {
@@ -228,3 +252,24 @@ async function handleToggleStatus(target: AuthUser, nextStatus: 'ACTIVE' | 'DISA
 
 onMounted(loadUsers)
 </script>
+
+<style scoped>
+.action-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.enter-account-link {
+  color: var(--el-color-primary);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.enter-account-link:hover {
+  color: var(--el-color-primary-light-3);
+  text-decoration: underline;
+}
+</style>

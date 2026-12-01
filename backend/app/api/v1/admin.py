@@ -11,6 +11,7 @@ from app.api.deps import get_auth_service, get_db, require_admin
 from app.api.schemas.auth import InviteUserPayload, UpdateUserStatusPayload
 from app.api.utils import begin_write, finish_write
 from app.api.v1.auth import user_data
+from app.domain.exceptions import EntityNotFoundError
 from app.models.auth import User
 from app.services.auth import AuthService
 
@@ -24,6 +25,19 @@ def list_users(
 ) -> list[dict[str, Any]]:
     """返回系统中全部用户与待激活邀请记录。"""
     return [user_data(user) for user in AuthService.list_users(session)]
+
+
+@router.get("/users/{user_id}")
+def get_user(
+    user_id: str,
+    _admin: User = Depends(require_admin),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """按用户 ID 返回指定用户资料，供管理员代管视角初始化展示。"""
+    target = session.get(User, user_id)
+    if target is None:
+        raise EntityNotFoundError("目标用户不存在", details={"user_id": user_id})
+    return user_data(target)
 
 
 @router.post("/users/invite", status_code=status.HTTP_201_CREATED)

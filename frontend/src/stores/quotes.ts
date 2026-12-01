@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { api } from '../api/client'
+import { api, getActingUserId } from '../api/client'
 import type { Quote, QuoteStreamState } from '../api/types'
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
@@ -48,6 +48,7 @@ export const useQuotesStore = defineStore('quotes', () => {
   let reconnectAttempts = 0
   let shouldStayConnected = false
   let connectedSymbolsKey = ''
+  let connectedActingUserId = ''
   let visibilityBound = false
 
   /** 将一批新报价按规范大写代码合并入内存映射表。 */
@@ -67,12 +68,17 @@ export const useQuotesStore = defineStore('quotes', () => {
     }
   }
 
-  /** 构建当前附带临时关注标的的 SSE 订阅地址。 */
-  function buildStreamUrl(): { url: string; symbolsKey: string } {
+  /** 构建当前附带临时关注标的与代管用户标识的 SSE 订阅地址。 */
+  function buildStreamUrl(): { url: string; symbolsKey: string; actingUserId: string } {
     const extra = [...extraSymbolRefs.keys()].sort()
     const symbolsKey = extra.join(',')
-    const query = symbolsKey ? `?symbols=${encodeURIComponent(symbolsKey)}` : ''
-    return { url: `/api/v1/quotes/stream${query}`, symbolsKey }
+    const actingUserId = getActingUserId() ?? ''
+    const params = new URLSearchParams()
+    if (symbolsKey) params.set('symbols', symbolsKey)
+    if (actingUserId) params.set('actingUserId', actingUserId)
+    const queryString = params.toString()
+    const query = queryString ? `?${queryString}` : ''
+    return { url: `/api/v1/quotes/stream${query}`, symbolsKey, actingUserId }
   }
 
   /** 清理待执行的重连定时器。 */
@@ -113,8 +119,9 @@ export const useQuotesStore = defineStore('quotes', () => {
     }
     closeSource()
     clearReconnectTimer()
-    const { url, symbolsKey } = buildStreamUrl()
+    const { url, symbolsKey, actingUserId } = buildStreamUrl()
     connectedSymbolsKey = symbolsKey
+    connectedActingUserId = actingUserId
     connectionState.value = reconnectAttempts > 0 ? 'reconnecting' : 'connecting'
 
     let source: EventSource
@@ -187,8 +194,14 @@ export const useQuotesStore = defineStore('quotes', () => {
       document.addEventListener('visibilitychange', handleVisibilityChange)
       visibilityBound = true
     }
-    const { symbolsKey } = buildStreamUrl()
-    if (eventSource !== null && symbolsKey === connectedSymbolsKey) return
+    const { symbolsKey, actingUserId } = buildStreamUrl()
+    if (
+      eventSource !== null
+      && symbolsKey === connectedSymbolsKey
+      && actingUserId === connectedActingUserId
+    ) {
+      return
+    }
     openSource()
   }
 
@@ -204,6 +217,7 @@ export const useQuotesStore = defineStore('quotes', () => {
     connectionState.value = 'idle'
     reconnectAttempts = 0
     connectedSymbolsKey = ''
+    connectedActingUserId = ''
   }
 
   /** 登出或会话失效时彻底断开连接并清空内存报价与临时订阅。 */

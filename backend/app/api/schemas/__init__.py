@@ -21,6 +21,8 @@ from .trade import (
     BuyTradeRequest,
     SellPreviewRequest,
     SellTradeRequest,
+    TradeImportRequest,
+    TradeImportRowInput,
     TradeRead,
     VoidTradeRequest,
 )
@@ -47,6 +49,8 @@ __all__ = [
     "SecurityRead",
     "SellPreviewRequest",
     "SellTradeRequest",
+    "TradeImportRequest",
+    "TradeImportRowInput",
     "TradeMatchRead",
     "TradeRead",
     "VoidTradeRequest",

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { Currency, DashboardMode, DashboardPosition, Lot, PositionRefreshScope, Security, SecurityCandidate, ValuationStatus } from '../api/types'
 import { useAccountsStore } from '../stores/accounts'
+import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
 import { usePreferencesStore } from '../stores/preferences'
 import { useQuotesStore } from '../stores/quotes'
@@ -17,6 +18,7 @@ import ActivePositionList from '../components/ActivePositionList.vue'
 import SecurityDetailPanel from '../components/SecurityDetailPanel.vue'
 import QuoteBadge from '../components/QuoteBadge.vue'
 import BuyTradeDialog from '../components/BuyTradeDialog.vue'
+import TradeCsvImportDialog from '../components/TradeCsvImportDialog.vue'
 import SellMatchDrawer from '../components/SellMatchDrawer.vue'
 import ProfitSettingDialog from '../components/ProfitSettingDialog.vue'
 import NotificationSettingDialog from '../components/NotificationSettingDialog.vue'
@@ -24,8 +26,10 @@ import { formatDateTime, formatMoney, formatPercent, isFundSecurity, marketSessi
 import { refreshPosition } from '../utils/recalculate'
 import { projectDashboardWithQuotes } from '../utils/valuation'
 import { useViewport } from '../utils/viewport'
+import { buildWorkspacePath } from '../utils/workspaceRoute'
 
 const accountsStore = useAccountsStore()
+const auth = useAuthStore()
 const ledger = useLedgerStore()
 const preferences = usePreferencesStore()
 const quotesStore = useQuotesStore()
@@ -72,6 +76,7 @@ const selectedAccountId = ref('')
 const marketChoice = ref<'CN' | 'US' | 'OF'>('CN')
 const securityName = ref('')
 const buyVisible = ref(false)
+const importVisible = ref(false)
 const sellVisible = ref(false)
 const pageAlive = ref(false)
 const manualRefreshing = ref(false)
@@ -443,13 +448,20 @@ async function openPosition(position: DashboardPosition) {
   const account = dashboard.value?.accountId
   const realStrategyId = position.strategyId?.startsWith('watchlist:') ? undefined : position.strategyId
   if (position.market && position.symbol) {
-    router.push({ path: `/security/${position.market}/${position.symbol}`, query: { accountId: account, strategyId: realStrategyId } })
+    router.push({
+      path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id),
+      query: { accountId: account, strategyId: realStrategyId },
+    })
     return
   }
   const securities = await api.securities()
   const security = securities.find((item) => item.id === position.securityId)
-  if (security && pageAlive.value && account === dashboard.value?.accountId) router.push({ path: `/security/${security.market}/${security.symbol}`, query: { accountId: account, strategyId: realStrategyId } })
-  else ElMessage.warning('找不到证券基础信息')
+  if (security && pageAlive.value && account === dashboard.value?.accountId) {
+    router.push({
+      path: buildWorkspacePath(`/security/${security.market}/${security.symbol}`, auth.actingUser?.id),
+      query: { accountId: account, strategyId: realStrategyId },
+    })
+  } else ElMessage.warning('找不到证券基础信息')
 }
 
 /** 在刷新前后失效旧读取，统一处理确认、防重和服务端状态重读。 */
@@ -557,6 +569,7 @@ onBeforeUnmount(() => {
         <el-button type="primary" :loading="searching" @click="searchSecurities">查找证券</el-button>
         <el-select v-if="accounts.length" v-model="selectedAccountId" style="width:190px" placeholder="选择账户"><el-option v-for="account in accounts" :key="account.id" :label="`${account.name} (${account.currency})`" :value="account.id" /></el-select>
         <el-button v-if="selectedSecurity" :disabled="!accountMatchesSecurity" @click="buyVisible = true">买入记账</el-button>
+        <el-button v-if="selectedSecurity" :disabled="!accountMatchesSecurity" @click="importVisible = true">导入交易</el-button>
         <el-button v-if="selectedSecurity" type="danger" :disabled="!accountMatchesSecurity || !selectedLots.length" @click="sellVisible = true">卖出配对</el-button>
         <el-button v-if="selectedSecurity && !accounts.some((item) => item.currency === requiredCurrency)" @click="createAccountForCurrency(requiredCurrency)">创建 {{ requiredCurrency }} 账户</el-button>
       </div>
@@ -573,7 +586,7 @@ onBeforeUnmount(() => {
       <div v-if="selectedSecurity" class="selected-security">
         当前证券：<strong>{{ selectedSecurity.market }}:{{ selectedSecurity.symbol }}</strong> {{ selectedSecurity.name ?? '' }}
         <span v-if="!accountMatchesSecurity" class="currency-warning">当前账户为 {{ selectedAccount?.currency ?? '未选择' }}，请选择 {{ requiredCurrency }} 账户</span>
-        <span v-else-if="!selectedLots.length" class="muted">暂无未结清批次，可直接录入买入</span>
+        <span v-else-if="!selectedLots.length" class="muted">暂无未结清批次，可直接录入买入或导入交易</span>
       </div>
     </el-card>
 
@@ -592,6 +605,7 @@ onBeforeUnmount(() => {
     <div class="dashboard-workspace">
       <div class="workspace-positions">
         <ActivePositionList
+          v-model:show-closed="preferences.includeClosed"
           :positions="positions"
           :total-open-positions="dashboard?.summary.totalOpenPositions ?? 0"
           :currency="dashboardCurrency"
@@ -710,6 +724,7 @@ onBeforeUnmount(() => {
             <el-option v-for="account in accounts" :key="account.id" :label="`${account.name} (${account.currency})`" :value="account.id" />
           </el-select>
           <el-button size="small" :disabled="!accountMatchesSecurity" @click="buyVisible = true">买入记账</el-button>
+          <el-button size="small" :disabled="!accountMatchesSecurity" @click="importVisible = true">导入交易</el-button>
           <el-button size="small" type="danger" :disabled="!accountMatchesSecurity || !selectedLots.length" @click="sellVisible = true">卖出配对</el-button>
           <el-button v-if="!accounts.some((item) => item.currency === requiredCurrency)" size="small" @click="createAccountForCurrency(requiredCurrency)">创建 {{ requiredCurrency }} 账户</el-button>
         </div>
@@ -718,6 +733,7 @@ onBeforeUnmount(() => {
 
     <div class="m-positions-wrap">
       <ActivePositionList
+        v-model:show-closed="preferences.includeClosed"
         :positions="positions"
         :total-open-positions="dashboard?.summary.totalOpenPositions ?? 0"
         :currency="dashboardCurrency"
@@ -743,6 +759,17 @@ onBeforeUnmount(() => {
   </template>
 
   <BuyTradeDialog v-if="selectedSecurity" v-model="buyVisible" :security-id="selectedSecurity.id" :account-id="selectedAccountId" :currency="selectedSecurity.currency" :is-fund="isFundSecurity(selectedSecurity)" @saved="reloadQuickTrade" />
+  <TradeCsvImportDialog
+    v-if="selectedSecurity"
+    v-model="importVisible"
+    :security-id="selectedSecurity.id"
+    :security-symbol="selectedSecurity.symbol"
+    :security-label="`${selectedSecurity.market}:${selectedSecurity.symbol}${selectedSecurity.name ? ` ${selectedSecurity.name}` : ''}`"
+    :account-id="selectedAccountId"
+    :currency="requiredCurrency"
+    :is-fund="isFundSecurity(selectedSecurity)"
+    @saved="reloadQuickTrade"
+  />
   <SellMatchDrawer v-if="selectedSecurity" v-model="sellVisible" :security-id="selectedSecurity.id" :account-id="selectedAccountId" :currency="selectedSecurity.currency" :is-fund="isFundSecurity(selectedSecurity)" :lots="selectedLots" @saved="reloadQuickTrade" />
   <ProfitSettingDialog v-model="globalTargetVisible" />
   <NotificationSettingDialog v-model="notificationSettingVisible" />

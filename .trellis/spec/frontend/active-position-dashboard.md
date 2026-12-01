@@ -6,14 +6,15 @@
 
 ## 2. 签名
 
-- `ActivePositionList` 接收 `positions: DashboardPosition[]`、`totalOpenPositions: number`、`currency: Currency | null`、`accountId?: string`、`loading?: boolean`、`activeKey?: string | null`、`pendingScopes?: PositionRefreshScope[]`、`unlistedScopes?: PositionRefreshScope[]`，发出 `select(position)` 与 `recalculate(scope)` 事件。
+- `ActivePositionList` 接收 `positions: DashboardPosition[]`、`totalOpenPositions: number`、`currency: Currency | null`、`accountId?: string`、`loading?: boolean`、`activeKey?: string | null`、`pendingScopes?: PositionRefreshScope[]`、`unlistedScopes?: PositionRefreshScope[]`、`showClosed?: boolean`，发出 `select(position)`、`recalculate(scope)` 与 `update:showClosed(value)` 事件。
 - 后端 `GET /api/v1/dashboard` 与 `GET /api/v1/securities/{id}/lots`（`summary`）均提供 `lastSellPrice`、`lastSellExecutedAt`、`vsLastSellPct`；口径为当前账户 + 证券 + 策略下全部历史有效卖出（`ACTIVE` `SELL`）的最近一笔（跨持仓周期）。
 - `valuation.ts` 的 `projectDashboardWithQuotes()` 与 `projectLotsWithQuote()` 在 SSE 实时推流更新现价时使用 `BigInt` 精确十进制重算 `vsLastSellPct`。
 
 ## 3. 契约
 
 - **双端统一三列布局**：左列为 `证券 / 持仓`（代码、名称、数量与加权均价），中列为 `总市值 / 浮盈`（总市值、总浮盈额与浮盈率、低批剩余数量与低批浮盈额），右列带左竖分割线并纵向对齐四行：`现价`（最新价 + 当日涨跌幅，悬停显示报价更新信息 tooltip）、`低批`（最低价批次买入价 + 相对涨跌幅）、`上卖`（上次卖出价 + 相对涨跌幅，无卖出显示 `暂无卖出` 与 `—`）、`20日振`（近 20 个已收盘交易日平均振幅，右对齐无符号中性色两位百分数，无数据或场外基金显示 `—`，悬停提示统计口径与截止日期）。
-- **筛选与搜索**：顶部提供 `全部 / 低批盈利 / 低于上卖 / 浮亏仓位` 四个带数量角标的筛选标签（角标始终基于账户全量活动持仓计算）、本地 `代码 / 名称` 搜索框以及右上角 `紧凑` 视图切换按钮：
+- **筛选与搜索**：顶部提供 `全部 / 低批盈利 / 低于上卖 / 浮亏仓位` 四个带数量角标的筛选标签（角标始终基于账户全量活动持仓计算）、本地 `代码 / 名称` 搜索框以及右上角 `显示已清仓` 开关与 `紧凑` 视图切换按钮：
+  - `显示已清仓`：与 `preferences.includeClosed` 双向联动；开启时请求 `includeClosed=true` 并在列表中展示已清仓标的（显示 `已清仓` 徽标与历史已实现收益，标题计数补充 `· N 个已清仓`，按总市值排序时作为缺失值置后）；
   - `低批盈利`：`lowestPriceGroup.unrealizedPnl > 0`；
   - `低于上卖`：同时满足 `vsLastSellPct < 0`（有效现价低于上次卖出价）**且** `lastSellPrice < lowestPriceGroup.purchasePrice`（上次卖出价严格小于低批买入价），任一数值缺失或非有限数字均不命中；
   - `浮亏仓位`：`unrealizedPnl < 0`。

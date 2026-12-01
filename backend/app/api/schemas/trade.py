@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from pydantic import ConfigDict, Field, model_validator
 
-from app.domain.enums import MatchingMethod
+from app.domain.enums import MatchingMethod, TradeSide
 
 from .common import APIModel, AwareDateTime
 
@@ -50,6 +50,46 @@ class SellTradeRequest(SellPreviewRequest):
 
 class VoidTradeRequest(APIModel):
     reason: str | None = None
+
+
+class TradeImportRowInput(APIModel):
+    """个股 CSV 交易导入的单行结构化输入。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    row_number: int = Field(ge=1, strict=True)
+    executed_at: AwareDateTime
+    side: TradeSide
+    price: Decimal = Field(gt=0, allow_inf_nan=False)
+    qty: Decimal = Field(gt=0, allow_inf_nan=False)
+    commission: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    stamp_duty: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    transfer_fee: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    other_fee: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    memo: str | None = Field(default=None, max_length=500)
+
+
+class TradeImportRequest(APIModel):
+    """个股交易 CSV 批量导入的预览与提交请求体。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str | None = None
+    strategy_id: str | None = None
+    matching_method: MatchingMethod = MatchingMethod.LOWEST_PRICE
+    rows: list[TradeImportRowInput] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_matching_method(self) -> TradeImportRequest:
+        """限制批量导入仅使用最低优先或最高优先匹配策略。"""
+        if self.matching_method not in {
+            MatchingMethod.LOWEST_PRICE,
+            MatchingMethod.HIGHEST_PRICE,
+        }:
+            raise ValueError(
+                "导入匹配策略仅支持 LOWEST_PRICE（最低优先）或 HIGHEST_PRICE（最高优先）"
+            )
+        return self
 
 
 class TradeUpdateRequest(APIModel):

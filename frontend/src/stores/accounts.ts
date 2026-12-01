@@ -17,9 +17,9 @@ export const useAccountsStore = defineStore('accounts', () => {
     () => accounts.value.find((item) => item.id === activeAccountId.value) ?? null,
   )
 
-  /** 返回按当前登录用户隔离的本地存储键名。 */
+  /** 返回按当前有效用户（本人或管理员代管目标）隔离的本地存储键名。 */
   function storageKey(): string {
-    return `${STORAGE_PREFIX}${auth.user?.id ?? 'anonymous'}`
+    return `${STORAGE_PREFIX}${auth.effectiveUserId || 'anonymous'}`
   }
 
   /** 安全读取本地持久化的上次选中账户 ID。 */
@@ -41,15 +41,22 @@ export const useAccountsStore = defineStore('accounts', () => {
     }
   }
 
-  /** 加载当前用户的全部资金账户，并确保 activeAccountId 指向有效账户。 */
+  /** 加载当前有效用户的全部资金账户，并确保 activeAccountId 指向有效账户。 */
   async function loadAccounts(force = false): Promise<Account[]> {
-    const userId = auth.user?.id ?? ''
+    const userId = auth.effectiveUserId
     if (!force && loadedUserId.value === userId && accounts.value.length > 0) {
       return accounts.value
+    }
+    if (loadedUserId.value !== userId) {
+      accounts.value = []
+      activeAccountId.value = ''
     }
     loading.value = true
     try {
       const result = await api.accounts()
+      if (auth.effectiveUserId !== userId) {
+        return accounts.value
+      }
       accounts.value = result
       loadedUserId.value = userId
       const currentValid = result.some((item) => item.id === activeAccountId.value)

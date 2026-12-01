@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, object_session, selectinload
 from app.api.deps import (
     get_current_user,
     get_db,
+    get_effective_user,
     request_actor,
     resolve_account,
     resolve_strategy,
@@ -44,6 +45,7 @@ from app.api.schemas.trade import (
     MatchRequestRead,
     SellPreviewRequest,
     SellTradeRequest,
+    TradeImportRequest,
     TradeUpdateRequest,
     VoidTradeRequest,
 )
@@ -101,6 +103,7 @@ from app.services.profit_settings import ProfitSettingsService
 from app.services.recalculate import RecalculationService
 from app.services.strategy_plan import StrategyPlanService
 from app.services.target import TargetService
+from app.services.trade_import import TradeImportService, resolve_readonly_strategy_id
 from app.services.watchlist import WatchlistService
 
 def _extract_longbridge_provider(provider: Any) -> LongbridgeQuoteProvider | None:
@@ -413,13 +416,13 @@ def _security_or_404(session: Session, security_id: str) -> Security:
 
 @router.get("/accounts")
 def list_accounts(
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """返回当前登录用户的全部资金账户。"""
     stmt = (
         select(Account)
-        .where(Account.user_id == current_user.id)
+        .where(Account.user_id == effective_user.id)
         .order_by(Account.created_at)
     )
     return [account_data(account) for account in session.scalars(stmt)]
@@ -428,7 +431,7 @@ def list_accounts(
 @router.post("/accounts", status_code=status.HTTP_201_CREATED)
 def create_account(
     payload: AccountCreate,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """为当前登录用户创建新资金账户并初始化默认策略，CNY 账户保存费率配置。"""
@@ -436,7 +439,7 @@ def create_account(
     try:
         is_cny = payload.currency == "CNY"
         account = Account(
-            user_id=current_user.id,
+            user_id=effective_user.id,
             name=payload.name,
             currency=payload.currency,
             broker=payload.broker,
@@ -461,14 +464,14 @@ def create_account(
 def update_account(
     account_id: str,
     payload: AccountUpdate,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """更新当前用户所属资金账户的名称、券商及 CNY 账户的佣金/印花税费率配置。"""
     begin_write(session)
     try:
         account = session.get(Account, account_id)
-        if account is None or account.user_id != current_user.id:
+        if account is None or account.user_id != effective_user.id:
             raise EntityNotFoundError(f"账户不存在：{account_id}")
         fields = payload.model_fields_set
         if "name" in fields and payload.name is not None:
@@ -630,11 +633,11 @@ def update_security_proxy(
 @router.get("/watchlist")
 async def list_watchlist(
     account_id: str | None = Query(default=None, alias="accountId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """返回当前用户指定账户的关注列表（聚合行情、上次卖出价、目标买回价偏离与历史收益）。"""
-    resolved_account_id = resolve_account(session, account_id, user_id=current_user.id)
+    resolved_account_id = resolve_account(session, account_id, user_id=effective_user.id)
     amplitude_service = (
         daily_amplitude_service
         if quote_collector.provider.name != "mock"
@@ -652,14 +655,14 @@ async def list_watchlist(
 async def add_watchlist(
     payload: WatchlistItemCreate,
     account_id: str | None = Query(default=None, alias="accountId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """将证券加入当前用户的关注列表（已存在时幂等更新配置）并返回聚合项。"""
     begin_write(session)
     try:
         account = resolve_account(
-            session, account_id or payload.account_id, user_id=current_user.id
+            session, account_id or payload.account_id, user_id=effective_user.id
         )
         security = _security_or_404(session, payload.security_id)
         item = WatchlistService.upsert(
@@ -704,13 +707,13 @@ async def update_watchlist(
     security_id: str,
     payload: WatchlistItemUpdate,
     account_id: str | None = Query(default=None, alias="accountId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """局部更新当前用户关注证券的目标买回价、企微提醒开关与备注。"""
     begin_write(session)
     try:
-        account = resolve_account(session, account_id, user_id=current_user.id)
+        account = resolve_account(session, account_id, user_id=effective_user.id)
         item = WatchlistService.update(
             session,
             account_id=account,
@@ -749,13 +752,13 @@ async def update_watchlist(
 def remove_watchlist(
     security_id: str,
     account_id: str | None = Query(default=None, alias="accountId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> None:
     """从当前用户关注列表中移除指定证券。"""
     begin_write(session)
     try:
-        account = resolve_account(session, account_id, user_id=current_user.id)
+        account = resolve_account(session, account_id, user_id=effective_user.id)
         item = session.scalar(
             select(WatchlistItem).where(
                 WatchlistItem.account_id == account,
@@ -791,7 +794,7 @@ def list_trades(
     account_id: str | None = Query(default=None, alias="accountId"),
     security_id: str | None = Query(default=None, alias="securityId"),
     include_voided: bool = Query(default=False, alias="includeVoided"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """按成交时间倒序返回当前用户流水，证券名称与代码随交易一并返回。"""
@@ -801,10 +804,10 @@ def list_trades(
         .order_by(Trade.executed_at.desc(), Trade.created_at.desc(), Trade.id.desc())
     )
     if account_id:
-        resolved = resolve_account(session, account_id, user_id=current_user.id)
+        resolved = resolve_account(session, account_id, user_id=effective_user.id)
         stmt = stmt.where(Trade.account_id == resolved)
     else:
-        user_account_ids = resolve_user_account_ids(session, current_user.id)
+        user_account_ids = resolve_user_account_ids(session, effective_user.id)
         if not user_account_ids:
             return []
         stmt = stmt.where(Trade.account_id.in_(user_account_ids))
@@ -818,7 +821,7 @@ def list_trades(
 @router.post("/trades/buy", status_code=status.HTTP_201_CREATED)
 def record_buy(
     payload: BuyTradeRequest,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     actor: str = Depends(request_actor),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -826,12 +829,12 @@ def record_buy(
     begin_write(session)
     try:
         account, strategy = _resolve_trade_scope(
-            session, current_user.id, payload.account_id, payload.strategy_id, payload.security_id
+            session, effective_user.id, payload.account_id, payload.strategy_id, payload.security_id
         )
         trade = TradeLedgerService(session, actor=actor).buy(account_id=account, security_id=payload.security_id, strategy_id=strategy, executed_at=payload.executed_at, qty=payload.qty, price=payload.price, fees=fees_from(payload), client_request_id=payload.client_request_id, source=payload.source, external_trade_id=payload.external_trade_id, import_batch_id=payload.import_batch_id, memo=payload.memo, commit=False)
         if payload.strategy_row_id:
             StrategyPlanService(session).mark_row_bought(
-                current_user.id, payload.security_id, payload.strategy_row_id
+                effective_user.id, payload.security_id, payload.strategy_row_id
             )
         finish_write(session, True)
         _notify_quote_hub_scope(session)
@@ -938,11 +941,11 @@ def _preview_allocations(
 @router.post("/trades/sell/preview")
 def preview_sell(
     payload: SellPreviewRequest,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """返回卖出金额、真实买入批次及服务端计算的分摊结果。"""
-    currency, allocations = _preview_allocations(session, current_user.id, payload)
+    currency, allocations = _preview_allocations(session, effective_user.id, payload)
     calculation = AccountingService.calculate_sell(payload.qty, payload.price, fees_from(payload))
     realized_pnl = sum(
         (Decimal(item["realizedPnl"]) for item in allocations),
@@ -964,7 +967,7 @@ def preview_sell(
 @router.post("/trades/sell", status_code=status.HTTP_201_CREATED)
 def record_sell(
     payload: SellTradeRequest,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     actor: str = Depends(request_actor),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -972,7 +975,7 @@ def record_sell(
     begin_write(session)
     try:
         account, strategy = _resolve_trade_scope(
-            session, current_user.id, payload.account_id, payload.strategy_id, payload.security_id
+            session, effective_user.id, payload.account_id, payload.strategy_id, payload.security_id
         )
         matches = (
             None
@@ -998,7 +1001,7 @@ def record_sell(
         )
         if payload.strategy_row_ids:
             StrategyPlanService(session).mark_rows_completed(
-                current_user.id, payload.security_id, payload.strategy_row_ids
+                effective_user.id, payload.security_id, payload.strategy_row_ids
             )
         finish_write(session, True)
         _notify_quote_hub_scope(session)
@@ -1008,18 +1011,121 @@ def record_sell(
         raise
 
 
+@router.post("/securities/{security_id}/trades/import/preview")
+def preview_import_trades(
+    security_id: str,
+    payload: TradeImportRequest,
+    effective_user: User = Depends(get_effective_user),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """只读试算个股 CSV 交易批量导入，返回自动费率、卖出配对明细与行级错误。"""
+    account_id = resolve_account(session, payload.account_id, user_id=effective_user.id)
+    security = _security_or_404(session, security_id)
+    validate_account_security(session, account_id, security.market)
+    strategy_id = resolve_readonly_strategy_id(session, account_id, payload.strategy_id)
+    account = session.get(Account, account_id)
+    if account is None:
+        raise EntityNotFoundError("account was not found", details={"account_id": account_id})
+    return TradeImportService(session).preview(
+        account=account,
+        security=security,
+        strategy_id=strategy_id,
+        payload=payload,
+    )
+
+
+@router.post("/securities/{security_id}/trades/import", status_code=status.HTTP_201_CREATED)
+def import_trades(
+    security_id: str,
+    payload: TradeImportRequest,
+    effective_user: User = Depends(get_effective_user),
+    actor: str = Depends(request_actor),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """在单一写事务中按序原子导入个股批量买卖交易并自动计算账户费率。"""
+    begin_write(session)
+    try:
+        account_id, strategy_id = _resolve_trade_scope(
+            session, effective_user.id, payload.account_id, payload.strategy_id, security_id
+        )
+        account = session.get(Account, account_id)
+        if account is None:
+            raise EntityNotFoundError("account was not found", details={"account_id": account_id})
+        security = _security_or_404(session, security_id)
+        result = TradeImportService(session, actor=actor).commit(
+            account=account,
+            security=security,
+            strategy_id=strategy_id,
+            payload=payload,
+        )
+        finish_write(session, True)
+        _notify_quote_hub_scope(session)
+        return {
+            "importBatchId": result.import_batch_id,
+            "accountId": result.account_id,
+            "securityId": result.security_id,
+            "strategyId": result.strategy_id,
+            "matchingMethod": result.matching_method.value,
+            "importedCount": len(result.trades),
+            "buyCount": result.buy_count,
+            "sellCount": result.sell_count,
+            "trades": [trade_data(trade) for trade in result.trades],
+        }
+    except Exception:
+        finish_write(session, False)
+        raise
+
+
+@router.delete("/securities/{security_id}/trades")
+def clear_security_trades(
+    security_id: str,
+    account_id: str | None = Query(default=None, alias="accountId"),
+    strategy_id: str | None = Query(default=None, alias="strategyId"),
+    reason: str | None = Query(default=None),
+    effective_user: User = Depends(get_effective_user),
+    actor: str = Depends(request_actor),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """在单一写事务中清空指定账户、标的与策略下的全部交易流水及派生持仓，保留证券、关注与策略表。"""
+    begin_write(session)
+    try:
+        resolved_account, resolved_strategy = _resolve_trade_scope(
+            session, effective_user.id, account_id, strategy_id, security_id
+        )
+        result = TradeImportService(session, actor=actor).clear_trades(
+            account_id=resolved_account,
+            security_id=security_id,
+            strategy_id=resolved_strategy,
+            reason=reason,
+        )
+        finish_write(session, True)
+        _notify_quote_hub_scope(session)
+        return {
+            "accountId": result.account_id,
+            "securityId": result.security_id,
+            "strategyId": result.strategy_id,
+            "deletedTrades": result.deleted_trades,
+            "deletedLots": result.deleted_lots,
+            "deletedMatches": result.deleted_matches,
+            "deletedCycles": result.deleted_cycles,
+        }
+    except Exception:
+        finish_write(session, False)
+        raise
+
+
 @router.patch("/trades/{trade_id}")
 def edit_trade(
     trade_id: str,
     payload: TradeUpdateRequest,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     actor: str = Depends(request_actor),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """更正原始流水并原子标记范围待刷新，不在保存时重算。"""
     begin_write(session)
     try:
-        resolve_user_trade(session, trade_id, user_id=current_user.id)
+        resolve_user_trade(session, trade_id, user_id=effective_user.id)
         matches = (
             None
             if "matches" not in payload.model_fields_set or payload.matches is None
@@ -1050,14 +1156,14 @@ def edit_trade(
 def void_trade(
     trade_id: str,
     payload: VoidTradeRequest | None = None,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     actor: str = Depends(request_actor),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """撤销归属于当前用户的原始成交记录。"""
     begin_write(session)
     try:
-        resolve_user_trade(session, trade_id, user_id=current_user.id)
+        resolve_user_trade(session, trade_id, user_id=effective_user.id)
         trade = TradeLedgerService(session, actor=actor).void_trade(trade_id, reason=payload.reason if payload else None, commit=False)
         finish_write(session, True)
         _notify_quote_hub_scope(session)
@@ -1071,11 +1177,11 @@ def void_trade(
 def list_positions(
     account_id: str | None = Query(default=None, alias="accountId"),
     include_closed: bool = Query(default=False, alias="includeClosed"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """返回当前用户指定账户的持仓汇总列表。"""
-    account_id = resolve_account(session, account_id, user_id=current_user.id)
+    account_id = resolve_account(session, account_id, user_id=effective_user.id)
     stmt = select(Lot).where(Lot.account_id == account_id)
     if not include_closed:
         stmt = stmt.where(Lot.status == "OPEN")
@@ -1119,11 +1225,11 @@ def list_lots(
     account_id: str | None = Query(default=None, alias="accountId"),
     strategy_id: str | None = Query(default=None, alias="strategyId"),
     include_closed: bool = Query(default=False, alias="includeClosed"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """倒序返回批次估值、范围待刷新状态及可选的闭仓买卖分摊明细。"""
-    account = resolve_account(session, account_id, user_id=current_user.id)
+    account = resolve_account(session, account_id, user_id=effective_user.id)
     strategy = resolve_strategy(session, account, strategy_id)
     security = _security_or_404(session, security_id)
     stmt = (
@@ -1232,11 +1338,11 @@ def list_lots(
 @router.get("/lots/{lot_id}/matches")
 def list_lot_matches(
     lot_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """返回归属当前用户的持仓批次有效卖出配对记录。"""
-    lot = resolve_user_lot(session, lot_id, user_id=current_user.id)
+    lot = resolve_user_lot(session, lot_id, user_id=effective_user.id)
     return [match_data(match) for match in lot.matches if match.sell_trade is None or match.sell_trade.status == TradeStatus.ACTIVE.value]
 
 
@@ -1245,11 +1351,11 @@ def list_cycles(
     account_id: str | None = Query(default=None, alias="accountId"),
     security_id: str | None = Query(default=None, alias="securityId"),
     include_closed: bool = Query(default=False, alias="includeClosed"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """返回当前用户指定账户的持仓周期列表。"""
-    account = resolve_account(session, account_id, user_id=current_user.id)
+    account = resolve_account(session, account_id, user_id=effective_user.id)
     stmt = select(Cycle).where(Cycle.account_id == account).order_by(Cycle.opened_at)
     if security_id:
         stmt = stmt.where(Cycle.security_id == security_id)
@@ -1261,11 +1367,11 @@ def list_cycles(
 @router.get("/lots/{lot_id}/targets")
 def list_targets(
     lot_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """返回归属当前用户的批次显式止盈目标列表。"""
-    lot = resolve_user_lot(session, lot_id, user_id=current_user.id)
+    lot = resolve_user_lot(session, lot_id, user_id=effective_user.id)
     return [target_data(target) for target in lot.targets]
 
 
@@ -1273,13 +1379,13 @@ def list_targets(
 def create_target(
     lot_id: str,
     payload: ProfitTargetCreate,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """新增显式分段目标，已取消或完成的目标不占用当前计划股数。"""
     begin_write(session)
     try:
-        lot = resolve_user_lot(session, lot_id, user_id=current_user.id)
+        lot = resolve_user_lot(session, lot_id, user_id=effective_user.id)
         planned = round_qty(
             sum(
                 (
@@ -1328,13 +1434,13 @@ def create_target(
 def update_target(
     target_id: str,
     payload: ProfitTargetPatch,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """修改显式目标并排除已取消目标的计划量。"""
     begin_write(session)
     try:
-        target = resolve_user_target(session, target_id, user_id=current_user.id)
+        target = resolve_user_target(session, target_id, user_id=effective_user.id)
         lot = target.lot
         values = payload.model_dump(exclude_unset=True)
         planned = values.get("planned_sell_qty", target.planned_sell_qty)
@@ -1383,13 +1489,13 @@ def update_target(
 @router.delete("/targets/{target_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_target(
     target_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> None:
     """取消归属当前用户的显式止盈目标。"""
     begin_write(session)
     try:
-        target = resolve_user_target(session, target_id, user_id=current_user.id)
+        target = resolve_user_target(session, target_id, user_id=effective_user.id)
         target.status = "CANCELLED"
         session.flush()
         finish_write(session, True)
@@ -1401,11 +1507,11 @@ def delete_target(
 @router.get("/analytics/summary")
 def analytics_summary(
     account_id: str | None = Query(default=None, alias="accountId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """返回交易事实汇总及可用持仓估值。"""
-    account = resolve_account(session, account_id, user_id=current_user.id)
+    account = resolve_account(session, account_id, user_id=effective_user.id)
     account_row = session.get(Account, account)
     if account_row is None:
         raise EntityNotFoundError("account was not found", details={"account_id": account})
@@ -1511,25 +1617,25 @@ def _save_setting(
 
 @router.get("/profit-settings")
 def get_global_profit_setting(
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any] | None:
     """读取当前用户的全局止盈默认值。"""
     return setting_data(
-        session.get(ProfitSetting, ProfitSettingsService.scope_key(user_id=current_user.id))
+        session.get(ProfitSetting, ProfitSettingsService.scope_key(user_id=effective_user.id))
     )
 
 
 @router.put("/profit-settings")
 def save_global_profit_setting(
     payload: ProfitSettingWrite,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any] | None:
     """覆盖或清除当前用户全局止盈设置，读取继承该值的批次时即时生效。"""
     begin_write(session)
     try:
-        result = _save_setting(session, payload, user_id=current_user.id)
+        result = _save_setting(session, payload, user_id=effective_user.id)
         finish_write(session, True)
         _notify_quote_hub_scope(session)
         return result
@@ -1541,7 +1647,7 @@ def save_global_profit_setting(
 @router.get("/securities/{security_id}/profit-settings")
 def get_security_profit_setting(
     security_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any] | None:
     """读取当前用户的个股本层止盈覆盖；null 表示使用用户全局，不写入继承副本。"""
@@ -1549,7 +1655,7 @@ def get_security_profit_setting(
     return setting_data(
         session.get(
             ProfitSetting,
-            ProfitSettingsService.scope_key(security_id, user_id=current_user.id),
+            ProfitSettingsService.scope_key(security_id, user_id=effective_user.id),
         )
     )
 
@@ -1558,7 +1664,7 @@ def get_security_profit_setting(
 def save_security_profit_setting(
     security_id: str,
     payload: ProfitSettingWrite,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any] | None:
     """保存当前用户的个股止盈覆盖，收益率为空时恢复全局继承。"""
@@ -1566,7 +1672,7 @@ def save_security_profit_setting(
     try:
         _security_or_404(session, security_id)
         result = _save_setting(
-            session, payload, user_id=current_user.id, security_id=security_id
+            session, payload, user_id=effective_user.id, security_id=security_id
         )
         finish_write(session, True)
         _notify_quote_hub_scope(session)
@@ -1581,7 +1687,7 @@ def recalculate_security(
     security_id: str,
     account_id: str | None = Query(default=None, alias="accountId"),
     strategy_id: str | None = Query(default=None, alias="strategyId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     actor: str = Depends(request_actor),
     session: Session = Depends(get_db),
 ) -> dict[str, int]:
@@ -1589,7 +1695,7 @@ def recalculate_security(
     begin_write(session)
     try:
         account, strategy = _resolve_trade_scope(
-            session, current_user.id, account_id, strategy_id, security_id
+            session, effective_user.id, account_id, strategy_id, security_id
         )
         result = RecalculationService(session, actor=actor).rebuild(
             account_id=account,
@@ -1608,7 +1714,7 @@ def recalculate_security(
 async def list_quotes(
     symbols: str | None = Query(default=None),
     refresh: bool = Query(default=False),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """返回共享行情缓存快照，未指定证券代码时仅扫描当前用户的持仓与自选范围。"""
@@ -1618,7 +1724,7 @@ async def list_quotes(
         security_map = quote_service.securities_for_symbols(session, requested)
         securities = list(security_map.values())
     else:
-        user_account_ids = resolve_user_account_ids(session, current_user.id)
+        user_account_ids = resolve_user_account_ids(session, effective_user.id)
         security_map = quote_service.symbols_for_scope(session, account_ids=user_account_ids)
         securities = list(security_map.values())
         requested = list(security_map)
@@ -1651,12 +1757,12 @@ async def stream_quotes(
     request: Request,
     symbols: str | None = Query(default=None),
     account_id: str | None = Query(default=None, alias="accountId"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> StreamingResponse:
     """建立实时行情 SSE 事件流，推送首帧快照、增量报价变动与定时保活心跳。"""
     resolved_account_id = (
-        resolve_account(session, account_id, user_id=current_user.id)
+        resolve_account(session, account_id, user_id=effective_user.id)
         if account_id is not None
         else None
     )
@@ -1670,7 +1776,7 @@ async def stream_quotes(
             )
 
     subscriber, snapshot_payload = quote_hub.subscribe_client(
-        current_user.id,
+        effective_user.id,
         account_id=resolved_account_id,
         extra_symbols=extra_symbols,
         session=session,
@@ -1712,11 +1818,11 @@ async def dashboard(
     account_id: str | None = Query(default=None, alias="accountId"),
     include_closed: bool = Query(default=False, alias="includeClosed"),
     mode: Literal["cache", "auto", "manual"] = Query(default="auto"),
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """返回账务、持仓、行情和汇总来自同一估值切片的首页数据。"""
-    resolved_account_id = resolve_account(session, account_id, user_id=current_user.id)
+    resolved_account_id = resolve_account(session, account_id, user_id=effective_user.id)
     amplitude_service = (
         daily_amplitude_service
         if quote_collector.provider.name != "mock"
@@ -1751,11 +1857,11 @@ def strategy_row_data(row: SecurityStrategyRow) -> dict[str, Any]:
 @router.get("/securities/{security_id}/strategy-rows")
 def list_strategy_rows(
     security_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """读取当前用户在指定标的下的全部买卖策略档位（跨账户共享）。"""
-    rows = StrategyPlanService(session).list_rows(current_user.id, security_id)
+    rows = StrategyPlanService(session).list_rows(effective_user.id, security_id)
     return [strategy_row_data(row) for row in rows]
 
 
@@ -1763,14 +1869,14 @@ def list_strategy_rows(
 def import_strategy_rows(
     security_id: str,
     payload: StrategyRowsImportRequest,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """按覆盖替换或追加模式批量导入个股买卖策略档位。"""
     begin_write(session)
     try:
         rows = StrategyPlanService(session).import_rows(
-            current_user.id,
+            effective_user.id,
             security_id,
             [item.model_dump() for item in payload.rows],
             mode=payload.mode,
@@ -1787,14 +1893,14 @@ def import_strategy_rows(
 def create_strategy_row(
     security_id: str,
     payload: StrategyRowInput,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """为当前用户在指定标的策略表末尾新增一条买卖档位。"""
     begin_write(session)
     try:
         row = StrategyPlanService(session).create_row(
-            current_user.id,
+            effective_user.id,
             security_id,
             buy_price=payload.buy_price,
             buy_qty=payload.buy_qty,
@@ -1816,7 +1922,7 @@ def update_strategy_row(
     security_id: str,
     row_id: str,
     payload: StrategyRowUpdate,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """局部更新单条策略档位的价格、数量、备注或执行状态。"""
@@ -1827,7 +1933,7 @@ def update_strategy_row(
             for field in payload.model_fields_set
         }
         row = StrategyPlanService(session).update_row(
-            current_user.id,
+            effective_user.id,
             security_id,
             row_id,
             updates=updates,
@@ -1844,13 +1950,13 @@ def update_strategy_row(
 def delete_strategy_row(
     security_id: str,
     row_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> None:
     """删除当前用户在指定标的下的单条策略档位。"""
     begin_write(session)
     try:
-        StrategyPlanService(session).delete_row(current_user.id, security_id, row_id)
+        StrategyPlanService(session).delete_row(effective_user.id, security_id, row_id)
         finish_write(session, True)
         _notify_quote_hub_scope(session)
     except Exception:
@@ -1861,13 +1967,13 @@ def delete_strategy_row(
 @router.delete("/securities/{security_id}/strategy-rows", status_code=status.HTTP_204_NO_CONTENT)
 def clear_strategy_rows(
     security_id: str,
-    current_user: User = Depends(get_current_user),
+    effective_user: User = Depends(get_effective_user),
     session: Session = Depends(get_db),
 ) -> None:
     """清空当前用户在指定标的下的全部策略档位。"""
     begin_write(session)
     try:
-        StrategyPlanService(session).clear_rows(current_user.id, security_id)
+        StrategyPlanService(session).clear_rows(effective_user.id, security_id)
         finish_write(session, True)
         _notify_quote_hub_scope(session)
     except Exception:

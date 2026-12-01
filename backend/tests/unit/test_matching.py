@@ -216,3 +216,39 @@ def test_lowest_price_preview_rejects_insufficient_and_future_lots() -> None:
             method="LOWEST_PRICE",
             sell_executed_at=datetime(2026, 11, 2, tzinfo=UTC),
         )
+
+
+def test_highest_price_preview_prioritizes_high_price_then_newest_and_fills_sequentially() -> None:
+    """最高优先应按买入价从高到低、同价按最近买入优先顺次扣满。"""
+    low = _lot("low", qty="500", price="10.0", executed_at=datetime(2026, 11, 1, tzinfo=UTC))
+    mid = _lot("mid", qty="300", price="12.0", executed_at=datetime(2026, 11, 2, tzinfo=UTC))
+    high_old = _lot(
+        "high-old", qty="400", price="15.0", executed_at=datetime(2026, 11, 3, tzinfo=UTC)
+    )
+    high_new = _lot(
+        "high-new", qty="200", price="15.0", executed_at=datetime(2026, 11, 4, tzinfo=UTC)
+    )
+
+    # 15.0x200(新) -> 15.0x400(旧) -> 12.0x300 -> 10.0x100
+    requests = MatchingService.highest_price_preview([low, mid, high_old, high_new], "1000")
+    assert [(item.lot_id, item.matched_qty) for item in requests] == [
+        ("high-new", Decimal("200")),
+        ("high-old", Decimal("400")),
+        ("mid", Decimal("300")),
+        ("low", Decimal("100")),
+    ]
+
+
+def test_highest_price_preview_rejects_insufficient_and_future_lots() -> None:
+    """最高优先策略仍必须执行原有时间过滤和缺量校验。"""
+    lots = [
+        _lot("old", qty="200", price="10.0", executed_at=datetime(2026, 11, 1, tzinfo=UTC)),
+        _lot("future-high", qty="500", price="18.0", executed_at=datetime(2026, 11, 3, tzinfo=UTC)),
+    ]
+    with pytest.raises(InsufficientLotQtyError):
+        MatchingService.auto_preview(
+            lots,
+            "300",
+            method="HIGHEST_PRICE",
+            sell_executed_at=datetime(2026, 11, 2, tzinfo=UTC),
+        )

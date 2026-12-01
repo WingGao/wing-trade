@@ -529,6 +529,7 @@ async function submit() {
       <span class="mode-label">配对方式</span>
       <el-radio-group v-model="matchMode" size="small">
         <el-radio-button value="LOWEST_PRICE">最低优先</el-radio-button>
+        <el-radio-button value="HIGHEST_PRICE">最高优先</el-radio-button>
         <el-radio-button value="EQUAL">自动等量配对</el-radio-button>
         <el-radio-button value="MANUAL">手动关联批次</el-radio-button>
       </el-radio-group>
@@ -677,11 +678,14 @@ async function submit() {
             ? '预览手动关联配对'
             : matchMode === 'LOWEST_PRICE'
               ? '预览最低优先配对'
-              : '预览最近优先等量配对'
+              : matchMode === 'HIGHEST_PRICE'
+                ? '预览最高优先配对'
+                : '预览最近优先等量配对'
         }}
       </el-button>
     </div>
     <p v-if="matchMode === 'LOWEST_PRICE'" class="muted mode-hint">按买入价从低到高优先（同价按最近买入优先）顺次扣满，差价计入已实现收益。</p>
+    <p v-else-if="matchMode === 'HIGHEST_PRICE'" class="muted mode-hint">按买入价从高到低优先（同价按最近买入优先）顺次扣满，差价计入已实现收益。</p>
     <p v-else-if="matchMode === 'EQUAL'" class="muted mode-hint">优先最近买入批次，跨批次尽量等量扣减；容量不足或余量由服务端分配，差价计入已实现收益。</p>
     <p v-else class="muted mode-hint">手动指定卖出关联的买入批次及数量；重新计算时将尽量保留已关联批次，若关联失效则按最低优先重新配对。</p>
     <el-divider />

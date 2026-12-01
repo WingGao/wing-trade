@@ -32,7 +32,9 @@ export interface InviteUserRead {
   inviteEmailSent: boolean
 }
 
-export type MatchingMethod = 'FIFO' | 'LIFO' | 'EQUAL' | 'LOWEST_PRICE' | 'MANUAL'
+export type MatchingMethod = 'FIFO' | 'LIFO' | 'EQUAL' | 'LOWEST_PRICE' | 'HIGHEST_PRICE' | 'MANUAL'
+
+export type TradeImportMatchingMethod = 'LOWEST_PRICE' | 'HIGHEST_PRICE'
 
 export type DashboardMode = 'cache' | 'auto' | 'manual'
 
@@ -462,6 +464,108 @@ export interface SellPreview {
   cashIn: string
   realizedPnl: string
   matches: SellPreviewMatch[]
+}
+
+export interface TradeImportRowPayload {
+  rowNumber: number
+  executedAt: string
+  side: 'BUY' | 'SELL'
+  price: string
+  qty: string
+  commission?: string | null
+  stampDuty?: string | null
+  transferFee?: string | null
+  otherFee?: string | null
+  memo?: string | null
+}
+
+export interface TradeImportRequestPayload {
+  accountId?: string
+  strategyId?: string
+  matchingMethod: TradeImportMatchingMethod
+  rows: TradeImportRowPayload[]
+}
+
+export interface TradeImportPreviewError {
+  rowNumber: number
+  code: string
+  message: string
+}
+
+export interface TradeImportPreviewMatch {
+  lotId: string
+  sourceRowNumber: number | null
+  buyExecutedAt: string
+  buyPrice: string
+  matchedQty: string
+  allocatedBuyCost: string
+  allocatedSellNet: string
+  realizedPnl: string
+  matchingMethod: MatchingMethod
+}
+
+export interface TradeImportPreviewItem {
+  rowNumber: number
+  orderIndex: number
+  executedAt: string
+  side: 'BUY' | 'SELL'
+  qty: string
+  price: string
+  grossAmount: string
+  commission: string
+  stampDuty: string
+  transferFee: string
+  otherFee: string
+  feesTotal: string
+  commissionAuto: boolean
+  stampDutyAuto: boolean
+  memo?: string | null
+  realizedPnl: string | null
+  matches: TradeImportPreviewMatch[]
+}
+
+export interface TradeImportPreviewSummary {
+  totalCount: number
+  buyCount: number
+  sellCount: number
+  totalFees: string
+  realizedPnl: string
+  endingQty: string
+}
+
+export interface TradeImportPreviewRead {
+  canImport: boolean
+  accountId: string
+  securityId: string
+  strategyId: string | null
+  currency: Currency
+  matchingMethod: TradeImportMatchingMethod
+  feeAutoApplicable: boolean
+  summary: TradeImportPreviewSummary
+  errors: TradeImportPreviewError[]
+  items: TradeImportPreviewItem[]
+}
+
+export interface TradeImportCommitRead {
+  importBatchId: string
+  accountId: string
+  securityId: string
+  strategyId: string
+  matchingMethod: TradeImportMatchingMethod
+  importedCount: number
+  buyCount: number
+  sellCount: number
+  trades: Trade[]
+}
+
+export interface ClearSecurityTradesRead {
+  accountId: string
+  securityId: string
+  strategyId: string
+  deletedTrades: number
+  deletedLots: number
+  deletedMatches: number
+  deletedCycles: number
 }
 
 export interface WeComNotificationSetting {
