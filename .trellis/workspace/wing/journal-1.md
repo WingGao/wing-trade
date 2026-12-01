@@ -895,3 +895,25 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 38: 重算保留卖出配对、新增最低优先策略与编辑卖出关联批次
+<!-- trellis-session: v=2 fp=8b56372c0083ea7d -->
+
+**Date**: 2026-12-01
+**Task**: 重算保留卖出配对、新增最低优先策略与编辑卖出关联批次
+**Branch**: `master`
+
+### Summary
+
+实现重算保留有效卖出配对与失效回退最低优先(LOWEST_PRICE)，卖出抽屉默认最低优先，支持在编辑卖出明细时修改关联买入批次，并更新前后端 spec 契约与测试
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `27a1fb7` | feat: 重算保留卖出配对、新增最低优先策略并支持编辑卖出关联买入批次 |
+
+### Status
+
+[OK] **Completed**

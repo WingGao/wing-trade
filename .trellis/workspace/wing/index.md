@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 37
+- **Total Sessions**: 38
 - **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~897 | Active |
+| `journal-1.md` | ~919 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 38 | 2026-12-01 | 重算保留卖出配对、新增最低优先策略与编辑卖出关联批次 | `27a1fb7` | `master` |
 | 37 | 2026-12-01 | 强化买卖策略联动与到价通知 | `cdfb45c` | `master` |
 | 36 | 2026-12-01 | 个股详情持仓批次下方新增默认收起的分页交易明细 | `5114866` | `master` |
 | 35 | 2026-11-30 | 增加全局黑白模式 CSS 滤镜功能 | `1522ccf` | `master` |
