@@ -332,3 +332,60 @@ best = pickBetterSolution(best, candidate, priorityLossLotIds)
 // 正确：将 matchMode 与手动勾选指纹纳入 PreviewInput.key，任一变更自动失效旧预览。
 const manualKey = mode === 'MANUAL' ? serializeManualSelectionsKey(sellableLots.value, manualSelections.value) : ''
 ```
+
+## 13. 个股详情页持仓批次下方交易明细列表契约
+
+### 13.1 适用范围
+
+适用于个股详情（独立页与 PC 首页右栏内嵌详情）中位于「持仓批次」下方、「买卖策略」上方的可折叠交易明细卡片（`SecurityTradeListCard.vue`、`SecurityDetailPanel.vue` 与 `api.trades`）。后端复用既有 `GET /api/v1/trades?accountId=...&securityId=...` 接口，不新增后端路由或表结构。
+
+### 13.2 签名
+
+- `api.trades(accountId?: string, securityId?: string): Promise<Trade[]>`（位于 `frontend/src/api/client.ts`）：可选透传 `securityId` 查询参数，向后兼容 `TradesPage.vue` 仅传 `accountId` 的既有调用。
+- `SecurityTradeListCard.vue`：
+  - Props：`securityId: string`、`accountId?: string`、`currency?: Currency | null`、`isFund?: boolean`、`securityLabel?: string`。
+  - Emits：`mutated`（在编辑保存或撤销交易成功后通知父组件同步刷新持仓批次）。
+  - Expose：`reload(): Promise<void>`（供父组件在买入、卖出或重算后联动刷新）。
+
+### 13.3 契约
+
+- **默认收起与按需懒加载**：组件初始状态为 `expanded = false`；收起状态下不发起 `GET /api/v1/trades` 请求，避免拖慢个股详情首屏及影响未 mock `/trades` 的既有场景。首次展开或数据失效后展开时按 `accountId + securityId` 拉取交易流水。
+- **排序与 10 条分页**：按成交时间 `executedAt` 降序、同时间按 `id` 降序排列；固定每页 10 条（`PAGE_SIZE = 10`）。桌面端使用 `el-pagination`（`layout="total, prev, pager, next"`），移动端使用紧凑「上一页 / 当前页/总页数 / 下一页」翻页条，确保 `360px ~ 430px` 视口零横向溢出。
+- **筛选与范围切换防串台**：支持按买卖方向（全部/买入/卖出）筛选并立即重置页码至第 1 页；切换 `accountId` 或 `securityId` 时推进请求代次、清空旧数据并归位页码，迟到响应一律丢弃。
+- **写操作双向联动**：复用 `EditTradeDialog` 编辑与 `api.voidTrade` 撤销流水，成功后发出 `mutated` 刷新父级持仓批次；父级发生买入、卖出或重算时调用 `reload()`（已展开则即时重拉，收起则仅标记失效待下次展开加载）。
+
+### 13.4 校验与状态矩阵
+
+| 条件 | 界面行为 |
+|---|---|
+| 首次进入个股详情页 | 卡片默认收起，`aria-expanded="false"`，不请求 `/api/v1/trades` |
+| 点击「展开 ▾」 | 按当前 `accountId` 与 `securityId` 拉取明细，每页展示 10 条 |
+| 总条数超过 10 条（如 25 条） | 分 3 页展示（10 / 10 / 5），翻页保持时间倒序 |
+| 切换方向筛选或切换证券/账户 | 页码重置为第 1 页；切换证券/账户立即清空旧数据并丢弃在途旧响应 |
+| 收起状态下父级完成买入或卖出 | 仅失效缓存标记，不后台发请求；下次展开时加载最新流水 |
+| 移动端 `390x844` 展开并翻页 | 紧凑卡片列表 + 底部翻页条，`scrollWidth <= innerWidth` |
+
+### 13.5 正常、边界与错误示例
+
+- 正常：某标的在当前账户有 25 笔成交，首屏收起零请求；展开后第 1 页显示最新 10 笔，第 2 页显示中间 10 笔，第 3 页显示最早 5 笔。
+- 边界：当前账户下该标的尚无成交时，展开显示「暂无交易明细」且不渲染分页器；删除/撤销导致当前页超出总页数时自动回退至末页。
+- 错误：在组件 `onMounted` 时直接拉取 `/trades`，导致默认收起仍产生多余网络请求并破坏未 mock `/trades` 的详情页测试。
+
+### 13.6 必须测试
+
+- Playwright E2E（`frontend/e2e/security_trade_list.spec.ts`）使用 mocked API 覆盖：桌面端默认收起零请求、展开按 `accountId + securityId` 请求、25 条流水每页 10 条翻页（10 / 10 / 5）与收起隐藏；移动端 `390x844` 展开、翻页与零横向溢出。
+
+### 13.7 错误与正确写法
+
+```ts
+// 错误：默认收起时仍在挂载阶段主动发请求，或使用未按 securityId 过滤的全账户流水。
+// onMounted(() => { void api.trades(props.accountId) })
+
+// 正确：仅在展开且当前范围尚未加载时按 accountId + securityId 懒加载，并用代次防串台。
+function toggleExpanded(): void {
+  expanded.value = !expanded.value
+  if (expanded.value && !hasLoadedCurrentScope.value) {
+    void loadTrades()
+  }
+}
+```

@@ -25,6 +25,7 @@ import ProfitSettingDialog from './ProfitSettingDialog.vue'
 import FundProxyDialog from './FundProxyDialog.vue'
 import WatchlistSettingDialog from './WatchlistSettingDialog.vue'
 import SecurityStrategyCard from './SecurityStrategyCard.vue'
+import SecurityTradeListCard from './SecurityTradeListCard.vue'
 import IntradayChart from './IntradayChart.vue'
 import QuoteBadge from './QuoteBadge.vue'
 import { useAccountsStore } from '../stores/accounts'
@@ -95,6 +96,7 @@ const buyVisible = ref(false)
 const sellVisible = ref(false)
 const sellInitialQty = ref('')
 const sellInitialMatches = ref<ManualSellMatchItem[]>([])
+const tradeListCardRef = ref<{ reload: () => Promise<void> } | null>(null)
 const breakevenVisible = ref(false)
 const targetVisible = ref(false)
 const globalTargetVisible = ref(false)
@@ -386,7 +388,10 @@ async function reloadLots(notifyMutated = false): Promise<void> {
   invalidateReads()
   try {
     await loadLots(true)
-    if (notifyMutated) emit('mutated')
+    if (notifyMutated) {
+      void tradeListCardRef.value?.reload()
+      emit('mutated')
+    }
   } catch (cause) {
     ElMessage.error(cause instanceof Error ? cause.message : '刷新批次失败')
   } finally {
@@ -742,6 +747,17 @@ onBeforeUnmount(() => {
         </section>
       </el-card>
 
+      <SecurityTradeListCard
+        v-if="security && accountId"
+        ref="tradeListCardRef"
+        :security-id="security.id"
+        :account-id="accountId"
+        :currency="currency"
+        :is-fund="isFund"
+        :security-label="`${normalizedMarket}:${normalizedSymbol} ${security.name ?? ''}`.trim()"
+        @mutated="reloadLots(true)"
+      />
+
       <SecurityStrategyCard
         v-if="security"
         :security-id="security.id"
@@ -863,6 +879,17 @@ onBeforeUnmount(() => {
         <div class="m-compact-note is-info">跨批次卖出仅展示本批数量、分摊净回款和已实现盈亏。</div>
         <SettledTradeTable :details="closedTradeDetails" :currency="currency" :is-fund="isFund" />
       </section>
+
+      <SecurityTradeListCard
+        v-if="security && accountId"
+        ref="tradeListCardRef"
+        :security-id="security.id"
+        :account-id="accountId"
+        :currency="currency"
+        :is-fund="isFund"
+        :security-label="`${normalizedMarket}:${normalizedSymbol} ${security.name ?? ''}`.trim()"
+        @mutated="reloadLots(true)"
+      />
 
       <SecurityStrategyCard
         v-if="security"

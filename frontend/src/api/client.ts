@@ -74,7 +74,8 @@ export const api = {
   profitSetting: (securityId?: string) => request<ProfitSetting | null>(securityId ? `/securities/${securityId}/profit-settings` : '/profit-settings'),
   /** 保存本层止盈设置，空收益率表示清除本层覆盖。 */
   saveProfitSetting: (payload: { targetReturnPct: string | null; calculationBasis: 'NET' | 'GROSS'; alertEnabled: boolean }, securityId?: string) => request<ProfitSetting | null>(securityId ? `/securities/${securityId}/profit-settings` : '/profit-settings', { method: 'PUT', body: JSON.stringify(payload) }),
-  trades: (accountId?: string) => request<Trade[]>(`/trades?${query({ accountId })}`),
+  /** 按账户或指定标的查询交易流水，按成交时间倒序返回。 */
+  trades: (accountId?: string, securityId?: string) => request<Trade[]>(`/trades?${query({ accountId, securityId })}`),
   /** 按原版本更正成交字段，不直接替换派生持仓。 */
   updateTrade: (id: string, payload: TradeUpdate) => request<TradeUpdateRead>(`/trades/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   cycles: (securityId?: string, accountId?: string) => request<unknown[]>(`/cycles?${query({ securityId, accountId, includeClosed: true })}`),
