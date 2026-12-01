@@ -30,20 +30,17 @@ const props = withDefaults(defineProps<{
   activeKey?: string | null
   pendingScopes?: PositionRefreshScope[]
   unlistedScopes?: PositionRefreshScope[]
-  showClosed?: boolean
 }>(), {
   accountId: '',
   loading: false,
   activeKey: null,
   pendingScopes: () => [],
   unlistedScopes: () => [],
-  showClosed: false,
 })
 
 const emit = defineEmits<{
   (e: 'select', position: DashboardPosition): void
   (e: 'recalculate', scope: PositionRefreshScope): void
-  (e: 'update:showClosed', value: boolean): void
 }>()
 
 const filterTab = ref<PositionFilterTab>('all')
@@ -183,11 +180,6 @@ function toggleCompactMode(): void {
   compactMode.value = !compactMode.value
 }
 
-/** 切换是否显示历史已清仓仓位，通知父页面重新拉取含已清仓数据的快照。 */
-function toggleShowClosed(): void {
-  emit('update:showClosed', !props.showClosed)
-}
-
 /** 返回经过筛选、代码/名称搜索和当前排序后的活动仓位列表。 */
 const visiblePositions = computed(() => {
   const q = keyword.value.trim().toLowerCase()
@@ -277,17 +269,6 @@ defineExpose({
         </span>
       </div>
       <div class="ap-head-actions">
-        <button
-          type="button"
-          :class="['ap-toggle-btn', { 'is-active': showClosed }]"
-          :aria-pressed="showClosed"
-          @click="toggleShowClosed"
-        >
-          <span class="ap-toggle-track" aria-hidden="true">
-            <span class="ap-toggle-thumb" />
-          </span>
-          <span>显示已清仓</span>
-        </button>
         <button
           type="button"
           :class="['ap-compact-btn', { 'is-active': compactMode }]"
@@ -724,63 +705,6 @@ defineExpose({
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.ap-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  background: #fff;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.ap-toggle-btn:hover {
-  background: #f8fafc;
-}
-
-.ap-toggle-btn.is-active {
-  border-color: #bfdbfe;
-  background: #eff6ff;
-  color: #2563eb;
-}
-
-.ap-toggle-track {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 24px;
-  height: 14px;
-  border-radius: 999px;
-  background: #cbd5e1;
-  transition: background-color 0.15s ease;
-  flex-shrink: 0;
-}
-
-.ap-toggle-btn.is-active .ap-toggle-track {
-  background: #2563eb;
-}
-
-.ap-toggle-thumb {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #fff;
-  transform: translateX(2px);
-  transition: transform 0.15s ease;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
-}
-
-.ap-toggle-btn.is-active .ap-toggle-thumb {
-  transform: translateX(12px);
 }
 
 .ap-compact-btn {
@@ -1233,7 +1157,6 @@ defineExpose({
     font-size: 11px;
   }
 
-  .ap-toggle-btn,
   .ap-compact-btn {
     height: 24px;
     padding: 0 6px;

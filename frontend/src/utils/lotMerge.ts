@@ -3,7 +3,10 @@
  * 严格使用 BigInt 精确十进制累加数量、成本与浮盈，仅用于前端分组展示，不篡改服务端账务事实。
  */
 import type { EffectiveTarget, Lot, ProfitTarget } from '../api/types'
-import { addDecimal, computeReturnPct, formatFixedDecimal, parseDecimal } from './valuation'
+import { addDecimal, computeReturnPct, formatFixedDecimal, parseDecimal, subDecimal } from './valuation'
+
+export type LotSortField = 'price' | 'executedAt'
+export type LotSortOrder = 'ascending' | 'descending'
 
 export interface LotDisplayRow {
   rowKey: string
@@ -166,17 +169,67 @@ function toMergedLotRow(groupKey: string, buyPrice: string, groupLots: Lot[]): L
   }
 }
 
-/** 按买入时间倒序整理持仓批次；开启合并时按「状态 + 买入价」精确聚合多笔批次。 */
-export function buildLotDisplayRows(lots: Lot[], mergeByPrice: boolean): LotDisplayRow[] {
-  const sorted = [...lots].sort(
+/** 返回持仓状态排序权重，同价或同时间时确保持有中排在已结清之前。 */
+function statusSortRank(status: string): number {
+  return status === 'OPEN' ? 0 : 1
+}
+
+/** 按指定方向使用 BigInt 精确比较两个价格字符串，无效价格始终置后。 */
+function comparePriceForSort(leftRaw: string, rightRaw: string, direction: 1 | -1): number {
+  const left = parseDecimal(leftRaw)
+  const right = parseDecimal(rightRaw)
+  if (!left && !right) return 0
+  if (!left) return 1
+  if (!right) return -1
+  const diff = subDecimal(left, right).digits
+  if (diff === 0n) return 0
+  return (diff < 0n ? -1 : 1) * direction
+}
+
+/** 比较两条展示行：默认按买入股价从低到高，同价按持有中优先、买入时间倒序与 ID 倒序。 */
+function compareDisplayRows(
+  left: LotDisplayRow,
+  right: LotDisplayRow,
+  sortField: LotSortField,
+  sortOrder: LotSortOrder,
+): number {
+  const direction: 1 | -1 = sortOrder === 'ascending' ? 1 : -1
+  if (sortField === 'price') {
+    const priceDiff = comparePriceForSort(left.buyPrice, right.buyPrice, direction)
+    if (priceDiff !== 0) return priceDiff
+    const statusDiff = statusSortRank(left.status) - statusSortRank(right.status)
+    if (statusDiff !== 0) return statusDiff
+    const timeDiff = new Date(right.executedAt).getTime() - new Date(left.executedAt).getTime()
+    if (timeDiff !== 0) return timeDiff
+    return right.id.localeCompare(left.id)
+  }
+  const timeDiff = new Date(left.executedAt).getTime() - new Date(right.executedAt).getTime()
+  if (timeDiff !== 0) return timeDiff * direction
+  const statusDiff = statusSortRank(left.status) - statusSortRank(right.status)
+  if (statusDiff !== 0) return statusDiff
+  const priceDiff = comparePriceForSort(left.buyPrice, right.buyPrice, 1)
+  if (priceDiff !== 0) return priceDiff
+  return right.id.localeCompare(left.id)
+}
+
+/** 整理持仓批次展示行：开启合并时按「状态 + 买入价」精确聚合，默认按买入股价从低到高排序。 */
+export function buildLotDisplayRows(
+  lots: Lot[],
+  mergeByPrice: boolean,
+  sortField: LotSortField = 'price',
+  sortOrder: LotSortOrder = 'ascending',
+): LotDisplayRow[] {
+  const byTimeDesc = [...lots].sort(
     (a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime() || b.id.localeCompare(a.id),
   )
   if (!mergeByPrice) {
-    return sorted.map((lot) => toSingleLotRow(lot))
+    return byTimeDesc
+      .map((lot) => toSingleLotRow(lot))
+      .sort((left, right) => compareDisplayRows(left, right, sortField, sortOrder))
   }
 
   const groups = new Map<string, { buyPrice: string; lots: Lot[] }>()
-  for (const lot of sorted) {
+  for (const lot of byTimeDesc) {
     const buyPrice = resolveLotBuyPrice(lot)
     const groupKey = `${lot.status}|${buyPrice}`
     const existing = groups.get(groupKey)
@@ -195,5 +248,5 @@ export function buildLotDisplayRows(lots: Lot[], mergeByPrice: boolean): LotDisp
       rows.push(toMergedLotRow(groupKey, group.buyPrice, group.lots))
     }
   }
-  return rows
+  return rows.sort((left, right) => compareDisplayRows(left, right, sortField, sortOrder))
 }

@@ -206,9 +206,13 @@ async function mockWorkspaceApi(page: Page) {
     needsRefresh: false,
   }
 
+  const watchlistItems: Array<Record<string, unknown>> = []
+  const createdSecurities: Array<{ id: string; market: string; symbol: string; name: string; securityType: string; currency: string }> = []
+
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url())
     const path = url.pathname.replace('/api/v1', '')
+    const method = route.request().method()
     if (path === '/auth/me') return respondJson(route, { user: adminUser })
     if (path === '/accounts') return respondJson(route, [{ id: 'acc-1', name: 'A股主账户', currency: 'CNY', broker: null }])
     if (path === '/dashboard') {
@@ -241,10 +245,80 @@ async function mockWorkspaceApi(page: Page) {
         quotes: returnedPositions.map((p) => p.quote),
       })
     }
-    if (path === '/securities') {
+    if (path === '/securities' && method === 'GET') {
       const q = (url.searchParams.get('query') ?? '').toLowerCase()
-      const matched = q ? securities.filter((s) => s.symbol.includes(q) || s.name.includes(q)) : securities
+      const allSecs = [...securities, ...createdSecurities]
+      const matched = q ? allSecs.filter((s) => s.symbol.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) : allSecs
       return respondJson(route, matched)
+    }
+    if (path === '/securities' && method === 'POST') {
+      const body = route.request().postDataJSON() as { market: string; symbol: string; name?: string; securityType?: string }
+      const existing = [...securities, ...createdSecurities].find(
+        (s) => s.market === body.market && s.symbol === body.symbol,
+      )
+      if (existing) return respondJson(route, existing, 201)
+      const created = {
+        id: `sec-created-${createdSecurities.length + 1}`,
+        market: body.market,
+        symbol: body.symbol,
+        name: body.name ?? body.symbol,
+        securityType: body.securityType ?? 'STOCK',
+        currency: body.market === 'US' ? 'USD' : 'CNY',
+      }
+      createdSecurities.push(created)
+      return respondJson(route, created, 201)
+    }
+    if (path === '/securities/lookup') {
+      const q = (url.searchParams.get('query') ?? '').toLowerCase()
+      const externalPool = [
+        { market: 'SH', symbol: '600036', name: '招商银行', securityType: 'STOCK', currency: 'CNY' },
+      ]
+      const matched = externalPool.filter((s) => s.symbol.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
+      return respondJson(route, { securities: matched, error: null })
+    }
+    if (path === '/watchlist' && method === 'GET') {
+      return respondJson(route, watchlistItems)
+    }
+    if (path === '/watchlist' && method === 'POST') {
+      const body = route.request().postDataJSON() as { securityId: string; accountId?: string }
+      const allSecs = [...securities, ...createdSecurities]
+      const sec = allSecs.find((s) => s.id === body.securityId)
+      const item = {
+        id: `wl-${body.securityId}`,
+        accountId: body.accountId ?? url.searchParams.get('accountId') ?? 'acc-1',
+        securityId: body.securityId,
+        strategyId: `watchlist:${body.securityId}`,
+        market: sec?.market ?? 'SH',
+        symbol: sec?.symbol ?? '600036',
+        name: sec?.name ?? '招商银行',
+        securityType: sec?.securityType ?? 'STOCK',
+        currency: sec?.currency ?? 'CNY',
+        sortOrder: 0,
+        targetBuyPrice: null,
+        alertEnabled: false,
+        note: null,
+        hasOpenPosition: false,
+        realizedPnl: '0.0000',
+        lastSellPrice: null,
+        lastSellExecutedAt: null,
+        vsLastSellPct: null,
+        vsTargetBuyPct: null,
+        hitBuyTarget: false,
+        avgAmplitude20d: null,
+        avgAmplitudeDays: null,
+        avgAmplitudeAsOf: null,
+        quote: null,
+      }
+      const existingIdx = watchlistItems.findIndex((w) => w.securityId === body.securityId)
+      if (existingIdx >= 0) watchlistItems[existingIdx] = item
+      else watchlistItems.push(item)
+      return respondJson(route, item, 201)
+    }
+    const watchDeleteMatch = path.match(/^\/watchlist\/([^/]+)$/)
+    if (watchDeleteMatch && method === 'DELETE') {
+      const idx = watchlistItems.findIndex((w) => w.securityId === watchDeleteMatch[1])
+      if (idx >= 0) watchlistItems.splice(idx, 1)
+      return route.fulfill({ status: 204, body: '' })
     }
     const lotsMatch = path.match(/^\/securities\/([^/]+)\/lots$/)
     if (lotsMatch) {
@@ -403,19 +477,20 @@ test('直接访问带股票 hash 的 dashboard 地址时自动选中对应分栏
   await expect(page.locator('.ap-list .ap-row.is-active')).toContainText('SZ:300750')
 })
 
-test('活动仓位“显示已清仓”开关可切换展示已清仓标的与历史已实现收益', async ({ page }) => {
+test('活动仓位列表已去除“显示已清仓”开关，顶栏“显示已结清”仍可切换已清仓标的展示', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await mockWorkspaceApi(page)
   await page.goto('/dashboard')
 
+  const apCard = page.locator('.ap-card')
   const rows = page.locator('.ap-list .ap-row')
-  const toggleBtn = page.locator('.ap-toggle-btn', { hasText: '显示已清仓' })
-  await expect(toggleBtn).toBeVisible()
-  await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false')
+  await expect(apCard.locator('.ap-toggle-btn')).toHaveCount(0)
+  await expect(apCard).not.toContainText('显示已清仓')
   await expect(rows).toHaveCount(3)
 
-  await toggleBtn.click()
-  await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true')
+  // 顶栏“显示已结清”开关仍可控制已清仓仓位的展示与总市值置后排序
+  const includeClosedSwitch = page.locator('.page-head .el-switch', { hasText: '显示已结清' })
+  await includeClosedSwitch.click()
   await expect(rows).toHaveCount(4)
   await expect(page.locator('.ap-head-count')).toContainText('3 个未结清持仓 · 1 个已清仓')
 
@@ -430,8 +505,65 @@ test('活动仓位“显示已清仓”开关可切换展示已清仓标的与�
   await page.locator('.ap-th-val .ap-sort-btn', { hasText: '总市值' }).click()
   await expect(rows.nth(3)).toContainText('SH:600519')
 
-  await toggleBtn.click()
-  await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false')
+  await includeClosedSwitch.click()
   await expect(rows).toHaveCount(3)
   await expect(page.locator('.ap-list .ap-row.is-closed')).toHaveCount(0)
+})
+
+test('PC 端查找股票时可直接收藏与取消收藏，并即时同步到活动仓位关注列表', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockWorkspaceApi(page)
+  await page.goto('/dashboard')
+
+  await page.getByPlaceholder('输入证券代码、名称，例如 600519').fill('600036')
+  await page.getByRole('button', { name: '查找证券' }).click()
+
+  const resultRow = page.locator('.security-result-row', { hasText: 'SH:600036' })
+  await expect(resultRow).toBeVisible()
+  const watchBtn = resultRow.locator('.security-watch-btn')
+  await expect(watchBtn).toHaveText('☆ 收藏')
+  await expect(watchBtn).toHaveAttribute('aria-pressed', 'false')
+
+  // 直接在查找结果中点击收藏：自动登记证券并加入关注列表
+  await watchBtn.click()
+  await expect(watchBtn).toHaveText('★ 已收藏')
+  await expect(watchBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toContainText('SH:600036')
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toContainText('招商银行')
+  await expect(page.locator('.ap-filter-tab', { hasText: '关注' })).toContainText('1')
+
+  // 再次点击可取消收藏并同步移除空仓关注行
+  await watchBtn.click()
+  await expect(watchBtn).toHaveText('☆ 收藏')
+  await expect(watchBtn).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toHaveCount(0)
+
+  // 选中证券后，也可在操作栏直接收藏
+  await resultRow.locator('.security-option').click()
+  const selectedWatchBtn = page.locator('.quick-trade .search-row').getByRole('button', { name: /收藏/ })
+  await expect(selectedWatchBtn).toContainText('☆ 收藏')
+  await selectedWatchBtn.click()
+  await expect(selectedWatchBtn).toContainText('★ 已收藏')
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toContainText('SH:600036')
+})
+
+test('移动端查找股票时可直接收藏且零横向溢出', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await mockWorkspaceApi(page)
+  await page.goto('/dashboard')
+
+  await expect(page.locator('.ap-card .ap-toggle-btn')).toHaveCount(0)
+  await page.getByPlaceholder('输入证券代码/名称，如 600519').fill('600036')
+  await page.locator('.m-quick-row').getByRole('button', { name: '查找' }).click()
+
+  const resultRow = page.locator('.m-security-result-row', { hasText: 'SH:600036' })
+  await expect(resultRow).toBeVisible()
+  const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  expect(hasOverflow).toBe(false)
+
+  const watchBtn = resultRow.locator('.m-security-watch-btn')
+  await expect(watchBtn).toHaveText('☆ 收藏')
+  await watchBtn.click()
+  await expect(watchBtn).toHaveText('★ 已收藏')
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toContainText('SH:600036')
 })

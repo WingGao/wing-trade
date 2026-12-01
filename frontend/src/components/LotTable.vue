@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import type { TableInstance } from 'element-plus'
 import type { Currency, Lot, Quote } from '../api/types'
 import { formatDateTime, formatMoney, formatPercent, formatQuantity, formatTargetPercent, priceDigits, quantityUnit, trendClass } from '../utils/format'
-import { buildLotDisplayRows, type LotDisplayRow } from '../utils/lotMerge'
+import { buildLotDisplayRows, type LotDisplayRow, type LotSortField, type LotSortOrder } from '../utils/lotMerge'
 import type { ManualSellMatchItem } from '../utils/manualSellMatch'
 import { useViewport } from '../utils/viewport'
 
@@ -27,8 +27,26 @@ const emit = defineEmits<{ setTarget: [lot: Lot]; sell: [payload: LotSellPayload
 const { isMobile } = useViewport()
 const tableRef = ref<TableInstance | null>(null)
 const expandedMobileKeys = ref<Record<string, boolean>>({})
+const sortField = ref<LotSortField>('price')
+const sortOrder = ref<LotSortOrder>('ascending')
 const qtyTarget = computed(() => ({ currency: props.currency, securityType: props.isFund ? 'FUND' : 'STOCK' }))
-const displayRows = computed(() => buildLotDisplayRows(props.lots, props.mergeByPrice))
+const displayRows = computed(() => buildLotDisplayRows(props.lots, props.mergeByPrice, sortField.value, sortOrder.value))
+
+/** 切换持仓批次排序字段与方向：默认按买入股价从低到高，点击同一列正反切换。 */
+function toggleSort(field: LotSortField): void {
+  if (sortField.value === field) {
+    sortOrder.value = sortOrder.value === 'ascending' ? 'descending' : 'ascending'
+    return
+  }
+  sortField.value = field
+  sortOrder.value = field === 'price' ? 'ascending' : 'descending'
+}
+
+/** 返回指定列头当前排序箭头符号，未激活列返回空串。 */
+function sortArrow(field: LotSortField): string {
+  if (sortField.value !== field) return ''
+  return sortOrder.value === 'ascending' ? '↑' : '↓'
+}
 
 /** 返回批次当前成本总价：持有中展示剩余成本，已结清展示初始总成本。 */
 function lotCostTotal(row: Pick<LotDisplayRow, 'status' | 'remainingCost' | 'originalCost'>): string {
@@ -130,7 +148,17 @@ function emitSellRow(row: LotDisplayRow): void {
         <span v-else class="lot-code" :title="row.id">{{ row.id.slice(0, 8) }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="买入日期" min-width="155">
+    <el-table-column min-width="155">
+      <template #header>
+        <button
+          type="button"
+          :class="['lot-sort-btn', { 'is-active': sortField === 'executedAt' }]"
+          @click="toggleSort('executedAt')"
+        >
+          <span>买入日期</span>
+          <span v-if="sortArrow('executedAt')" class="lot-sort-arrow">{{ sortArrow('executedAt') }}</span>
+        </button>
+      </template>
       <template #default="{ row }">
         <div v-if="row.isMerged" class="lot-cell-lines">
           <div>{{ formatDateTime(row.executedAt) }}</div>
@@ -139,7 +167,17 @@ function emitSellRow(row: LotDisplayRow): void {
         <template v-else>{{ formatDateTime(row.executedAt) }}</template>
       </template>
     </el-table-column>
-    <el-table-column :label="isFund ? '份额 / 单位成本' : '股数 / 单位成本'" min-width="185">
+    <el-table-column min-width="185">
+      <template #header>
+        <button
+          type="button"
+          :class="['lot-sort-btn', { 'is-active': sortField === 'price' }]"
+          @click="toggleSort('price')"
+        >
+          <span>{{ isFund ? '份额 / 单位成本' : '股数 / 单位成本' }}</span>
+          <span v-if="sortArrow('price')" class="lot-sort-arrow">{{ sortArrow('price') }}</span>
+        </button>
+      </template>
       <template #default="{ row }">
         <div class="lot-cell-lines">
           <div class="lot-primary num">
@@ -220,6 +258,23 @@ function emitSellRow(row: LotDisplayRow): void {
     </el-table-column>
   </el-table>
   <div v-else class="m-lot-list">
+    <div v-if="displayRows.length > 1" class="m-lot-sort-bar" aria-label="持仓批次排序">
+      <span class="m-lot-sort-label">排序</span>
+      <button
+        type="button"
+        :class="['m-lot-sort-btn', { 'is-active': sortField === 'price' }]"
+        @click="toggleSort('price')"
+      >
+        买入价{{ sortArrow('price') ? ` ${sortArrow('price')}` : '' }}
+      </button>
+      <button
+        type="button"
+        :class="['m-lot-sort-btn', { 'is-active': sortField === 'executedAt' }]"
+        @click="toggleSort('executedAt')"
+      >
+        买入日期{{ sortArrow('executedAt') ? ` ${sortArrow('executedAt')}` : '' }}
+      </button>
+    </div>
     <div v-if="!displayRows.length" class="m-empty">暂无批次</div>
     <article v-for="row in displayRows" :key="row.rowKey" class="m-lot-item">
       <div class="m-lot-head">
@@ -316,6 +371,10 @@ function emitSellRow(row: LotDisplayRow): void {
 </template>
 <style scoped>
 .lot-code { border-bottom: 1px dotted currentColor; cursor: help; font-family: ui-monospace, monospace; }
+.lot-sort-btn { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.lot-sort-btn:hover { color: #2563eb; }
+.lot-sort-btn.is-active { color: #2563eb; font-weight: 700; }
+.lot-sort-arrow { font-size: 11px; line-height: 1; }
 .lot-merge-tag { cursor: pointer; }
 .lot-cell-lines { display: flex; flex-direction: column; gap: 3px; line-height: 1.4; }
 .lot-primary { font-weight: 600; }
@@ -329,6 +388,10 @@ function emitSellRow(row: LotDisplayRow): void {
 .lot-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .lot-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .m-lot-list { display: flex; flex-direction: column; }
+.m-lot-sort-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: #fafbfd; border-bottom: 1px solid #edf0f5; font-size: 11px; }
+.m-lot-sort-label { color: #7d899b; }
+.m-lot-sort-btn { height: 22px; padding: 0 7px; border: 1px solid #e2e8f0; border-radius: 5px; background: #fff; color: #475569; font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.m-lot-sort-btn.is-active { border-color: #bfdbfe; background: #eff6ff; color: #2563eb; font-weight: 600; }
 .m-lot-item { padding: 8px 10px; border-bottom: 1px solid #edf0f5; }
 .m-lot-item:last-child { border-bottom: 0; }
 .m-lot-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }

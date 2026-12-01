@@ -39,6 +39,7 @@ import { usePreferencesStore } from '../stores/preferences'
 import { useLedgerStore } from '../stores/ledger'
 import { useQuotesStore } from '../stores/quotes'
 import { useWatchlistStore } from '../stores/watchlist'
+import { buildXueqiuUrl } from '../utils/externalLinks'
 import {
   formatDateTime,
   formatMoney,
@@ -139,6 +140,9 @@ const CHART_PERIOD_OPTIONS: Array<{ value: ChartPeriod; label: string }> = [
 const selectedLot = computed(() => lots.value.find((lot) => lot.id === selectedLotId.value))
 const normalizedMarket = computed(() => props.market.trim().toUpperCase())
 const normalizedSymbol = computed(() => props.symbol.trim().toUpperCase())
+const xueqiuUrl = computed(() =>
+  buildXueqiuUrl(security.value?.market ?? normalizedMarket.value, security.value?.symbol ?? normalizedSymbol.value),
+)
 const isFund = computed(() => isFundSecurity(security.value ?? { market: normalizedMarket.value }))
 const hasProxyBinding = computed(() => Boolean(isFund.value && security.value?.proxySymbol))
 const proxySummaryText = computed(() => {
@@ -823,6 +827,18 @@ onBeforeUnmount(() => {
             <el-option v-for="account in matchingAccounts" :key="account.id" :value="account.id" :label="account.name" />
           </el-select>
           <el-button v-if="embedded" size="small" plain @click="emit('open-standalone')">独立页打开</el-button>
+          <el-button
+            v-if="xueqiuUrl"
+            tag="a"
+            class="xueqiu-link-btn"
+            :href="xueqiuUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            :size="embedded ? 'small' : 'default'"
+            plain
+          >
+            雪球 ↗
+          </el-button>
           <el-button v-if="isFund" :size="embedded ? 'small' : 'default'" :disabled="!security" @click="proxyDialogVisible = true">
             {{ hasProxyBinding ? '修改跟踪标的' : '绑定跟踪标的' }}
           </el-button>
@@ -1007,7 +1023,18 @@ onBeforeUnmount(() => {
       <section class="m-section m-detail-head">
         <div class="m-detail-top">
           <div class="m-detail-title-box">
-            <h2 class="m-detail-title">{{ normalizedMarket }}:{{ normalizedSymbol }}</h2>
+            <div class="m-detail-title-row">
+              <h2 class="m-detail-title">{{ normalizedMarket }}:{{ normalizedSymbol }}</h2>
+              <a
+                v-if="xueqiuUrl"
+                class="m-xueqiu-link"
+                :href="xueqiuUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                雪球 ↗
+              </a>
+            </div>
             <span v-if="security?.name" class="m-detail-name">{{ security.name }}</span>
           </div>
           <div class="m-detail-top-right">
@@ -1238,6 +1265,7 @@ onBeforeUnmount(() => {
 .detail-heading-title { margin: 0 0 6px; font-size: 25px; }
 .detail-panel.is-embedded .detail-heading-title { font-size: 20px; }
 .detail-head .toolbar { flex-wrap: wrap; }
+.xueqiu-link-btn { text-decoration: none; }
 .chart-heading, .lot-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .chart-title-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .chart-heading-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -1282,7 +1310,9 @@ onBeforeUnmount(() => {
 .m-collapse-btn { height: 24px; padding: 0 7px; border: 1px solid #dbe2ec; border-radius: 5px; background: #f8fafc; color: #334155; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .m-collapse-head { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; }
 .m-detail-title-box { min-width: 0; }
+.m-detail-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .m-detail-title { margin: 0; font-size: 16px; line-height: 1.25; }
+.m-xueqiu-link { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border: 1px solid #bfdbfe; border-radius: 4px; background: #eff6ff; color: #2563eb; font-size: 11px; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .m-detail-name { display: block; font-size: 12px; color: #64748b; margin-top: 2px; }
 .m-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #edf0f5; }
 .m-detail-account { width: 124px; }

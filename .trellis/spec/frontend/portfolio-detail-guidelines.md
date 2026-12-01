@@ -25,7 +25,7 @@
 - 总浮盈为 null 时显示破折号：仍有剩余持仓时提示“暂无有效行情”，无剩余持仓时提示“暂无持仓”；有参考值但行情过期时保留数值并提示“参考浮盈 · 行情已过期”。`includeClosed` 只控制批次和结清明细，不改变汇总。
 - 个股按市场和代码同时识别，匹配币种账户；重算确认绑定发起时的个股和账户，确认后状态变化必须放弃旧操作。
 - 股数展示整数，不改变接口原始数量字符串；当前价3位，持仓总价值与 valuationStatus 一致，部分覆盖不可显示部分总值。
-- 批次按时间倒序，短 ID 悬浮全值；桌面端将数量与含费单价合并为「股数/份额 / 单位成本」、成本与现值合并为「成本 / 现值」、浮盈收益率与止盈目标合并为「浮盈 / 止盈目标」（一列多行，浮盈保留涨跌色），并在独立「操作」列（及移动端卡片头部）提供持有中批次的「卖出」与「设置」按钮。点击「卖出」通过 `SellMatchDrawer` 的 `initialQty` 以纯字符串规范化方式（去除小数末尾冗余零）预填该批次 `remainingQty`，顶部「卖出配对」入口打开时清空预填值；清空显式止盈目标恢复继承，不保存投影副本。
+- 批次默认按买入股价从低到高排序（支持表头/移动端排序条切换价格升/降序与买入日期升/降序），短 ID 悬浮全值；桌面端将数量与含费单价合并为「股数/份额 / 单位成本」、成本与现值合并为「成本 / 现值」、浮盈收益率与止盈目标合并为「浮盈 / 止盈目标」（一列多行，浮盈保留涨跌色），并在独立「操作」列（及移动端卡片头部）提供持有中批次的「卖出」与「设置」按钮。点击「卖出」通过 `SellMatchDrawer` 的 `initialQty` 以纯字符串规范化方式（去除小数末尾冗余零）预填该批次 `remainingQty`，顶部「卖出配对」入口打开时清空预填值；清空显式止盈目标恢复继承，不保存投影副本。
 - 开启“显示已结清”时，批次表下的“已结清买卖明细”表默认展示 `closedTradeDetails` 全部行，不要求逐批展开，也不增加逐批请求。显示批次短ID、买卖方向、成交时间、原始成交价、本批数量、含费买入金额/卖出净回款和卖出已实现盈亏；原始整笔成交量辅助标注。卖出主数量及金额必须使用服务端本批分摊，不复制整笔成交。关闭开关隐藏，切证券/账户清理旧明细，异步响应复用现有代次防护。
 - 卖出显式 EQUAL，确认携带预览中的明确 lotId/matchedQty，输入变化立即失效。
 - trades 主显示代码和名称，内部 ID 仅辅助 title；排序时间倒序。
@@ -128,15 +128,15 @@ holdingSummary.value = result.summary
 ### 9.2 签名
 
 - `usePreferencesStore().mergeLotsByPrice`：布尔偏好，默认 `true`，持久化于 `localStorage` 键 `wing-trade:mergeLotsByPrice`；提供 `toggleMergeLotsByPrice()`。
-- `buildLotDisplayRows(lots: Lot[], mergeByPrice: boolean): LotDisplayRow[]`、`resolveLotBuyPrice(lot: Lot): string`（位于 `frontend/src/utils/lotMerge.ts`）。
-- `LotTable.vue`：新增可选 prop `mergeByPrice?: boolean`（默认 `true`）；`sell` 事件改为发出 `remainingQty: string`（兼容单批与合并组总剩余数量），`setTarget` 仍仅针对具体单条 `Lot` 发出。
+- `LotSortField = 'price' | 'executedAt'`、`LotSortOrder = 'ascending' | 'descending'`、`buildLotDisplayRows(lots: Lot[], mergeByPrice: boolean, sortField: LotSortField = 'price', sortOrder: LotSortOrder = 'ascending'): LotDisplayRow[]`、`resolveLotBuyPrice(lot: Lot): string`（位于 `frontend/src/utils/lotMerge.ts`）。
+- `LotTable.vue`：新增可选 prop `mergeByPrice?: boolean`（默认 `true`）；默认按 `sortField = 'price'`、`sortOrder = 'ascending'`（股价从低到高）排序，桌面端提供「单位成本 / 买入日期」可点击列头，移动端多于 1 行时显示紧凑排序条；`sell` 事件发出 `LotSellPayload`，`setTarget` 仍仅针对具体单条 `Lot` 发出。
 - `SecurityDetailPanel.vue`：桌面端批次标题栏提供「按买入价合并」开关，移动端提供「按价合并」开关，透传 `:merge-by-price="preferences.mergeLotsByPrice"`。
 
 ### 9.3 契约
 
 - **默认合并与分组键**：默认开启按买入价格合并；分组键为 `status + 规范化 6 位小数买入价`（优先使用后端返回的原始买入成交价 `lot.purchasePrice`，旧数据或缺失时回退 `lot.unitCost`）。`OPEN` 与 `CLOSED` 批次绝不混并。
 - **精确聚合口径**：合并行使用 `BigInt` 精确十进制累加 `originalQty`、`originalCost`、`remainingQty`、`remainingCost` 与 `unrealizedPnl`（任一子批缺浮盈时合并行浮盈为 `null`），并按 `ROUND_HALF_UP` 计算加权含费均价（持有中用 `remainingCost / remainingQty`，已结清用 `originalCost / originalQty`）与合并收益率；严禁使用 JS `Number` 浮点累加。
-- **单批无额外包装与排序**：分组内仅 1 笔批次时直接按原单批展示（`isMerged=false`，无合并标签与展开箭头）；组间及组内子批次均保持买入时间倒序（同时间按 `id` 倒序）。
+- **单批无额外包装与默认股价升序**：分组内仅 1 笔批次时直接按原单批展示（`isMerged=false`，无合并标签与展开箭头）；列表无论合并或平铺模式，默认均使用 `BigInt` 精确十进制按买入股价（`buyPrice`）**从低到高**排序（无效价格始终置后；同价时持有中 `OPEN` 优先于已结清 `CLOSED`，再按买入时间倒序与 `id` 倒序）；点击「单位成本 / 买入日期」列头（移动端为排序条）可在价格升/降序与买入日期降/升序间切换；合并组内部子批次始终保持买入时间倒序，父行显示最近买入日期。
 - **交互与展开**：
   - 桌面端通过 `el-table` 树形行（`row-key="rowKey"`、`tree-props="{ children: 'children' }"`）展示合并组，点击「合并 N 批」标签、「明细」按钮或展开箭头可展开查看原始子批次并对其独立设置止盈或单独卖出。
   - 移动端在卡片头部展示「合并 N 批 ▾/▴」按钮，点击在卡片内展开/收起子批次列表，且保持 390px 视口零横向溢出。
@@ -152,7 +152,8 @@ holdingSummary.value = result.summary
 | 某买入价仅有 1 笔批次 | 按原单批行展示，保留短 ID 与「卖出 / 设置」按钮 |
 | 点击合并行「卖出」 | 卖出抽屉预填合并总 `remainingQty` |
 | 点击合并行「明细」/ 展开按钮 | 展开原始子批次，每条子批次可单独「卖出」或「设置」止盈 |
-| 关闭「按买入价合并」开关 | 恢复全部批次按时间倒序平铺展示，并持久化偏好 |
+| 关闭「按买入价合并」开关 | 恢复全部批次按当前排序（默认股价从低到高）平铺展示，并持久化偏好 |
+| 点击「股数/份额 / 单位成本」或「买入日期」排序表头 | 同一列正反切换，切换至价格列默认升序、切换至日期列默认降序 |
 
 ### 9.5 正常、边界与错误示例
 
@@ -162,8 +163,8 @@ holdingSummary.value = result.summary
 
 ### 9.6 必须测试
 
-- 单元测试 / 断言覆盖 `buildLotDisplayRows` 的同价合并（含不同 `unitCost`）、跨状态隔离、单批透传、`BigInt` 精度累加、继承目标冲突处理及关闭合并后的时间倒序平铺。
-- Playwright E2E（`frontend/e2e/lot_merge_by_price.spec.ts`）覆盖桌面端默认合并、合并行卖出预填总数量、展开子批次、显示已结清不混并、关闭开关平铺，以及移动端卡片展开与零横向溢出。
+- 单元测试（`frontend/e2e/lot_sort_and_xueqiu.unit.spec.ts`）覆盖 `buildLotDisplayRows` 的默认股价升序（合并与平铺一致）、同价持有中优先、合并组子批时间倒序、高精度小数比较及价格降序/日期排序切换。
+- Playwright E2E（`frontend/e2e/lot_merge_by_price.spec.ts`）覆盖桌面端默认合并与低价优先排序、合并行卖出预填总数量、展开子批次、显示已结清不混并、关闭开关平铺，以及移动端卡片展开与零横向溢出。
 
 ### 9.7 错误与正确写法
 
@@ -465,3 +466,55 @@ if (trade.side === 'SELL' && matchesModified.value) {
 - **匹配策略与费率试算**：整批统一选择「最低优先（默认）」或「最高优先」，通过后端 `preview` 接口试算自动费率（CNY 非基金个股按账户费率计算，CSV 非空费用列优先覆盖，USD/基金默认 0）与卖出配对结果；将 `securityId + accountId + strategyId + matchingMethod + rawCsv` 纳入 `previewSignature`，文本或策略变更后自动失效旧预览（切换策略时若本地无格式错自动重新试算），禁止提交过期试算。
 - **移动端适配**：弹窗宽度 `isMobile ? '94vw' : '880px'`，移动端采用 2 列汇总网格与 `.m-import-list` 紧凑卡片，保证 390×844 视口零横向溢出。
 - **清空个股交易流水**：`SecurityDetailPanel.vue` 在桌面端「持仓批次」操作栏与移动端操作区提供「清空流水」危险按钮，经 `ElMessageBox.confirm` 二次确认并校验切股/切账户代次后调用 `api.clearSecurityTrades`，清空成功后同步刷新批次、交易明细与总览快照。
+
+## 17. 个股详情页跳转雪球外部行情契约
+
+### 17.1 适用范围
+
+适用于个股详情面板（`SecurityDetailPanel.vue` 桌面端独立页、PC 首页右栏内嵌详情及移动端独立详情）以及外部链接构造工具（`frontend/src/utils/externalLinks.ts`）。
+
+### 17.2 签名
+
+- `buildXueqiuUrl(market?: string | null, symbol?: string | null): string | null`（位于 `frontend/src/utils/externalLinks.ts`）。
+
+### 17.3 契约
+
+- **各市场 URL 规范**：统一规范化 `market` 与 `symbol` 首尾空白并转大写，使用 `encodeURIComponent` 编码路径段：
+  - A 股（`SH` / `SZ` / `BJ`）：`https://www.xueqiu.com/S/{MARKET}{SYMBOL}`（例如 `SZ:300342` → `https://www.xueqiu.com/S/SZ300342`、`SH:600519` → `https://www.xueqiu.com/S/SH600519`）；
+  - 美股（`US`）：不拼接 `US` 前缀，直接输出 `https://www.xueqiu.com/S/{SYMBOL}`（例如 `US:AAPL` → `https://www.xueqiu.com/S/AAPL`）；
+  - 场外开放式基金（`OF`）：自动补 `F` 前缀（已有 `F` 不重复拼接），输出 `https://www.xueqiu.com/S/F{SYMBOL}`（例如 `OF:110011` → `https://www.xueqiu.com/S/F110011`）。
+- **双端展示与安全属性**：桌面端通过 `<el-button tag="a" class="xueqiu-link-btn" target="_blank" rel="noopener noreferrer">` 渲染在详情头部工具栏；移动端通过 `<a class="m-xueqiu-link" target="_blank" rel="noopener noreferrer">` 内联展示在标题代码行（`.m-detail-title-row`），无需展开「操作 ▾」即可一键直达且保持 360px~430px 零横向溢出。
+
+### 17.4 校验与状态矩阵
+
+| 条件 | 界面/函数行为 |
+|---|---|
+| `SZ:300342` / `SH:600519` / `BJ:830799` | 返回 `https://www.xueqiu.com/S/SZ300342` 等，渲染「雪球 ↗」新标签页链接 |
+| `US:AAPL`（含小写或空格） | 返回 `https://www.xueqiu.com/S/AAPL`（无 `US` 前缀） |
+| `OF:110011` 或 `OF:F110011` | 返回 `https://www.xueqiu.com/S/F110011`（不重复拼 `FF`） |
+| `market` 或 `symbol` 为空 | `buildXueqiuUrl` 返回 `null`，界面不渲染无效链接 |
+
+### 17.5 正常、边界与错误示例
+
+- 正常：在 `SZ:300342` 详情页点击「雪球 ↗」，新标签页打开 `https://www.xueqiu.com/S/SZ300342`。
+- 边界：在移动端 `390x844` 查看长名称股票时，`.m-detail-title-row` 允许换行且不造成横向溢出。
+- 错误：统一按 `MARKET + SYMBOL` 拼接导致美股生成 `https://www.xueqiu.com/S/USAAPL`（雪球 404），或漏写 `rel="noopener noreferrer"`。
+
+### 17.6 必须测试
+
+- 单元测试（`frontend/e2e/lot_sort_and_xueqiu.unit.spec.ts`）覆盖 `SZ`/`SH`/`BJ`/`US`/`OF`（含 `F` 幂等）与空值边界。
+- Playwright E2E（`frontend/e2e/lot_merge_by_price.spec.ts`）断言桌面端 `.detail-head .xueqiu-link-btn` 与移动端 `.m-xueqiu-link` 的 `href` 与 `target="_blank"` 属性。
+
+### 17.7 错误与正确写法
+
+```ts
+// 错误：未区分美股与场外基金格式，美股拼上 US 前缀会在雪球 404。
+const url = `https://www.xueqiu.com/S/${market}${symbol}`
+```
+
+```ts
+// 正确：统一通过 buildXueqiuUrl 按市场规则构造并校验空值。
+const xueqiuUrl = computed(() =>
+  buildXueqiuUrl(security.value?.market ?? normalizedMarket.value, security.value?.symbol ?? normalizedSymbol.value),
+)
+```

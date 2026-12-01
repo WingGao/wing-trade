@@ -67,6 +67,8 @@ const securityResults = ref<SecurityCandidate[]>([])
 const searching = ref(false)
 const searchError = ref('')
 const searched = ref(false)
+const togglingWatchKeys = ref<Record<string, boolean>>({})
+const crossAccountWatchedMap = ref<Record<string, { accountId: string; securityId: string }>>({})
 const globalTargetVisible = ref(false)
 const notificationSettingVisible = ref(false)
 const selectedSecurity = ref<Security | null>(null)
@@ -404,11 +406,131 @@ async function createSecurity() {
   }
 }
 
+/** 生成查找候选项的规范化唯一键（市场:代码）。 */
+function candidateKey(candidate: Pick<SecurityCandidate, 'market' | 'symbol'>): string {
+  return `${candidate.market.trim().toUpperCase()}:${candidate.symbol.trim().toUpperCase()}`
+}
+
+/** 推断候选项所属结算币种，缺省按美股 USD、其余 CNY 处理。 */
+function candidateCurrency(candidate: Pick<SecurityCandidate, 'market' | 'currency'>): Currency {
+  return candidate.currency ?? (candidate.market.trim().toUpperCase() === 'US' ? 'USD' : 'CNY')
+}
+
+/** 为查找候选项解析应归属的收藏账户：优先当前账户，币种不匹配时回退同币种账户。 */
+function resolveWatchAccount(candidate: Pick<SecurityCandidate, 'market' | 'currency'>): {
+  accountId: string
+  accountName: string
+  isCurrentDashboard: boolean
+} {
+  const activeId = accountsStore.activeAccountId || dashboard.value?.accountId || selectedAccountId.value || ''
+  const activeAccount = accounts.value.find((item) => item.id === activeId)
+  const needed = candidateCurrency(candidate)
+  if (!activeAccount || activeAccount.currency === needed) {
+    return {
+      accountId: activeId,
+      accountName: activeAccount?.name ?? '',
+      isCurrentDashboard: true,
+    }
+  }
+  const matched = accounts.value.find((item) => item.currency === needed)
+  if (matched) {
+    return {
+      accountId: matched.id,
+      accountName: matched.name,
+      isCurrentDashboard: matched.id === activeId,
+    }
+  }
+  return {
+    accountId: activeId,
+    accountName: activeAccount.name,
+    isCurrentDashboard: true,
+  }
+}
+
+/** 查询候选项当前对应的已收藏记录（含跨币种账户本次会话的收藏记录）。 */
+function findWatchedForCandidate(candidate: SecurityCandidate): { accountId: string; securityId: string } | null {
+  const target = resolveWatchAccount(candidate)
+  if (target.isCurrentDashboard) {
+    const existing = watchlistStore.findBySecurityId(candidate.id) ?? watchlistStore.findBySymbol(candidate.market, candidate.symbol)
+    return existing ? { accountId: existing.accountId || target.accountId, securityId: existing.securityId } : null
+  }
+  return crossAccountWatchedMap.value[candidateKey(candidate)] ?? null
+}
+
+/** 判断候选项是否已收藏（已加入关注列表）。 */
+function isCandidateWatched(candidate: SecurityCandidate): boolean {
+  return Boolean(findWatchedForCandidate(candidate))
+}
+
+/** 判断候选项的收藏状态是否正在提交中。 */
+function isCandidateToggling(candidate: SecurityCandidate): boolean {
+  return Boolean(togglingWatchKeys.value[candidateKey(candidate)])
+}
+
+/** 确保候选项已在本地证券库登记，并将新建后的 ID 回写至当前查找结果。 */
+async function ensureSecurity(candidate: SecurityCandidate): Promise<Security> {
+  if (candidate.id) return { ...candidate, id: candidate.id }
+  const created = await api.createSecurity({
+    market: candidate.market,
+    symbol: candidate.symbol,
+    name: candidate.name,
+    securityType: candidate.securityType ?? (candidate.market === 'OF' ? 'FUND' : 'STOCK'),
+  })
+  const key = candidateKey(created)
+  securityResults.value = securityResults.value.map((item) =>
+    candidateKey(item) === key ? { ...item, ...created, id: created.id } : item,
+  )
+  return created
+}
+
+/** 在查找股票结果或已选证券处一键收藏（加入关注）或取消收藏。 */
+async function toggleCandidateWatchlist(candidate: SecurityCandidate): Promise<void> {
+  const key = candidateKey(candidate)
+  if (togglingWatchKeys.value[key]) return
+  const target = resolveWatchAccount(candidate)
+  const existing = findWatchedForCandidate(candidate)
+  togglingWatchKeys.value = { ...togglingWatchKeys.value, [key]: true }
+  try {
+    if (existing) {
+      await watchlistStore.remove(existing.securityId, existing.accountId || undefined)
+      if (!target.isCurrentDashboard) {
+        const nextMap = { ...crossAccountWatchedMap.value }
+        delete nextMap[key]
+        crossAccountWatchedMap.value = nextMap
+      }
+      ElMessage.success(`已取消收藏 ${key}`)
+      return
+    }
+    const security = await ensureSecurity(candidate)
+    const saved = await watchlistStore.add(
+      { securityId: security.id, accountId: target.accountId || undefined },
+      target.accountId || undefined,
+    )
+    if (!target.isCurrentDashboard) {
+      crossAccountWatchedMap.value = {
+        ...crossAccountWatchedMap.value,
+        [key]: { accountId: saved.accountId || target.accountId, securityId: security.id },
+      }
+      ElMessage.success(`已收藏 ${key} 到「${target.accountName || '对应币种账户'}」`)
+    } else if (!preferences.showWatchlist) {
+      ElMessage.success(`已收藏 ${key}（开启“显示关注”可在列表查看）`)
+    } else {
+      ElMessage.success(`已收藏 ${key}`)
+    }
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '更新收藏状态失败')
+  } finally {
+    const nextToggling = { ...togglingWatchKeys.value }
+    delete nextToggling[key]
+    togglingWatchKeys.value = nextToggling
+  }
+}
+
 /** 选中证券并读取对应账户下的未结清批次。 */
 async function chooseSecurity(candidate: SecurityCandidate) {
   let security: Security
   try {
-    security = candidate.id ? { ...candidate, id: candidate.id } : await api.createSecurity({ market: candidate.market, symbol: candidate.symbol, name: candidate.name, securityType: candidate.securityType ?? (candidate.market === 'OF' ? 'FUND' : 'STOCK') })
+    security = await ensureSecurity(candidate)
   } catch (error) { ElMessage.error(error instanceof Error ? error.message : '添加证券失败'); return }
   selectedSecurity.value = security
   securityKeyword.value = `${security.market}:${security.symbol} ${security.name ?? ''}`.trim()
@@ -498,6 +620,7 @@ async function initializePage() {
 
 watch(() => accountsStore.activeAccountId, (nextAccountId) => {
   if (!nextAccountId) return
+  crossAccountWatchedMap.value = {}
   if (!selectedSecurity.value) selectedAccountId.value = nextAccountId
   if (!pageAlive.value || nextAccountId === dashboard.value?.accountId) return
   if (route.hash) {
@@ -571,10 +694,41 @@ onBeforeUnmount(() => {
         <el-button v-if="selectedSecurity" :disabled="!accountMatchesSecurity" @click="buyVisible = true">买入记账</el-button>
         <el-button v-if="selectedSecurity" :disabled="!accountMatchesSecurity" @click="importVisible = true">导入交易</el-button>
         <el-button v-if="selectedSecurity" type="danger" :disabled="!accountMatchesSecurity || !selectedLots.length" @click="sellVisible = true">卖出配对</el-button>
+        <el-button
+          v-if="selectedSecurity"
+          :type="isCandidateWatched(selectedSecurity) ? 'warning' : 'default'"
+          plain
+          :loading="isCandidateToggling(selectedSecurity)"
+          @click="toggleCandidateWatchlist(selectedSecurity)"
+        >
+          {{ isCandidateWatched(selectedSecurity) ? '★ 已收藏' : '☆ 收藏' }}
+        </el-button>
         <el-button v-if="selectedSecurity && !accounts.some((item) => item.currency === requiredCurrency)" @click="createAccountForCurrency(requiredCurrency)">创建 {{ requiredCurrency }} 账户</el-button>
       </div>
       <div v-if="securityResults.length" class="security-results">
-        <button v-for="security in securityResults" :key="`${security.market}:${security.symbol}`" class="security-option" type="button" @click="chooseSecurity(security)"><strong>{{ security.market }}:{{ security.symbol }}</strong><span>{{ security.name ?? '名称不可用' }}</span></button>
+        <div
+          v-for="security in securityResults"
+          :key="`${security.market}:${security.symbol}`"
+          class="security-result-row"
+        >
+          <button
+            class="security-option"
+            type="button"
+            @click="chooseSecurity(security)"
+          >
+            <strong>{{ security.market }}:{{ security.symbol }}</strong>
+            <span>{{ security.name ?? '名称不可用' }}</span>
+          </button>
+          <button
+            type="button"
+            :class="['security-watch-btn', { 'is-active': isCandidateWatched(security) }]"
+            :disabled="isCandidateToggling(security)"
+            :aria-pressed="isCandidateWatched(security)"
+            @click="toggleCandidateWatchlist(security)"
+          >
+            {{ isCandidateToggling(security) ? '处理中...' : isCandidateWatched(security) ? '★ 已收藏' : '☆ 收藏' }}
+          </button>
+        </div>
       </div>
       <el-alert v-if="searchError" :title="searchError" type="warning" :closable="false" class="status-alert" />
       <div v-if="searched && !searching && securityKeyword && !securityResults.length && !selectedSecurity" class="security-create">
@@ -605,7 +759,6 @@ onBeforeUnmount(() => {
     <div class="dashboard-workspace">
       <div class="workspace-positions">
         <ActivePositionList
-          v-model:show-closed="preferences.includeClosed"
           :positions="positions"
           :total-open-positions="dashboard?.summary.totalOpenPositions ?? 0"
           :currency="dashboardCurrency"
@@ -698,10 +851,29 @@ onBeforeUnmount(() => {
         <el-button size="small" type="primary" :loading="searching" @click="searchSecurities">查找</el-button>
       </div>
       <div v-if="securityResults.length" class="m-security-results">
-        <button v-for="security in securityResults" :key="`${security.market}:${security.symbol}`" class="m-security-option" type="button" @click="chooseSecurity(security)">
-          <strong>{{ security.market }}:{{ security.symbol }}</strong>
-          <span>{{ security.name ?? '名称不可用' }}</span>
-        </button>
+        <div
+          v-for="security in securityResults"
+          :key="`${security.market}:${security.symbol}`"
+          class="m-security-result-row"
+        >
+          <button
+            class="m-security-option"
+            type="button"
+            @click="chooseSecurity(security)"
+          >
+            <strong>{{ security.market }}:{{ security.symbol }}</strong>
+            <span>{{ security.name ?? '名称不可用' }}</span>
+          </button>
+          <button
+            type="button"
+            :class="['m-security-watch-btn', { 'is-active': isCandidateWatched(security) }]"
+            :disabled="isCandidateToggling(security)"
+            :aria-pressed="isCandidateWatched(security)"
+            @click="toggleCandidateWatchlist(security)"
+          >
+            {{ isCandidateToggling(security) ? '...' : isCandidateWatched(security) ? '★ 已收藏' : '☆ 收藏' }}
+          </button>
+        </div>
       </div>
       <div v-if="searchError" class="m-compact-note is-warning">{{ searchError }}</div>
       <div v-if="searched && !searching && securityKeyword && !securityResults.length && !selectedSecurity" class="m-security-create">
@@ -726,6 +898,15 @@ onBeforeUnmount(() => {
           <el-button size="small" :disabled="!accountMatchesSecurity" @click="buyVisible = true">买入记账</el-button>
           <el-button size="small" :disabled="!accountMatchesSecurity" @click="importVisible = true">导入交易</el-button>
           <el-button size="small" type="danger" :disabled="!accountMatchesSecurity || !selectedLots.length" @click="sellVisible = true">卖出配对</el-button>
+          <el-button
+            size="small"
+            :type="isCandidateWatched(selectedSecurity) ? 'warning' : 'default'"
+            plain
+            :loading="isCandidateToggling(selectedSecurity)"
+            @click="toggleCandidateWatchlist(selectedSecurity)"
+          >
+            {{ isCandidateWatched(selectedSecurity) ? '★ 已收藏' : '☆ 收藏' }}
+          </el-button>
           <el-button v-if="!accounts.some((item) => item.currency === requiredCurrency)" size="small" @click="createAccountForCurrency(requiredCurrency)">创建 {{ requiredCurrency }} 账户</el-button>
         </div>
       </div>
@@ -733,7 +914,6 @@ onBeforeUnmount(() => {
 
     <div class="m-positions-wrap">
       <ActivePositionList
-        v-model:show-closed="preferences.includeClosed"
         :positions="positions"
         :total-open-positions="dashboard?.summary.totalOpenPositions ?? 0"
         :currency="dashboardCurrency"
@@ -835,8 +1015,12 @@ onBeforeUnmount(() => {
 .m-quick-row { display: flex; gap: 6px; align-items: center; }
 .m-quick-row .el-input { flex: 1; min-width: 0; }
 .m-security-results { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
-.m-security-option { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; border: 1px solid #e9edf3; border-radius: 6px; background: #fafbfd; padding: 6px 8px; font-size: 12px; text-align: left; cursor: pointer; }
+.m-security-result-row { display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0; }
+.m-security-option { flex: 1 1 auto; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 1px solid #e9edf3; border-radius: 6px; background: #fafbfd; padding: 6px 8px; font-size: 12px; text-align: left; cursor: pointer; }
 .m-security-option span { color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-security-watch-btn { flex: 0 0 auto; white-space: nowrap; padding: 0 9px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; color: #475569; font-size: 11.5px; font-weight: 500; cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.m-security-watch-btn.is-active { border-color: #fde68a; background: #fffbeb; color: #b45309; font-weight: 600; }
+.m-security-watch-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .m-security-create { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .m-security-create-row { display: flex; gap: 6px; align-items: center; }
 .m-security-create-row .el-input { flex: 1; min-width: 0; }

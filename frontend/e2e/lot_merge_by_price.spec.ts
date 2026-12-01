@@ -229,7 +229,7 @@ test('持仓批次默认按买入价格合并，支持展开明细、合并卖�
   const table = page.locator('.lot-table')
   const rows = table.locator('.el-table__row')
 
-  // 默认按买入价合并：两笔 10.000 合并为 1 行，一笔 12.000 独立 1 行，共 2 行
+  // 默认按买入价合并且按股价从低到高排序：10.000（合并 2 批）排在 12.000 之前
   await expect(rows).toHaveCount(2)
   const mergedRow = rows.first()
   await expect(mergedRow).toContainText('合并 2 批')
@@ -242,6 +242,12 @@ test('持仓批次默认按买入价格合并，支持展开明细、合并卖�
   await expect(mergedRow).toContainText('9.63%')
   await expect(mergedRow).toContainText('15.00%')
   await expect(mergedRow).toContainText('继承全局')
+  await expect(rows.nth(1)).toContainText('33333333')
+
+  // 验证桌面端跳转雪球按钮指向正确的雪球个股链接
+  const xueqiuLink = page.locator('.detail-head .xueqiu-link-btn')
+  await expect(xueqiuLink).toHaveAttribute('href', 'https://www.xueqiu.com/S/SH600519')
+  await expect(xueqiuLink).toHaveAttribute('target', '_blank')
 
   // 点击合并行“卖出”应预填合并总剩余数量 300
   await mergedRow.getByRole('button', { name: '卖出', exact: true }).click()
@@ -276,6 +282,10 @@ test('移动端持仓批次默认按买入价格合并并支持卡片内展开�
   await expect(mergedCard).toContainText('合并 2 批')
   await expect(mergedCard).toContainText('300 / 350')
   await expect(mergedCard).toContainText('买价 ¥ 10.000')
+
+  const mobileXueqiuLink = page.locator('.m-xueqiu-link')
+  await expect(mobileXueqiuLink).toHaveAttribute('href', 'https://www.xueqiu.com/S/SH600519')
+  await expect(mobileXueqiuLink).toHaveAttribute('target', '_blank')
 
   await mergedCard.getByRole('button', { name: /合并 2 批/ }).click()
   await expect(mergedCard.locator('.m-lot-child')).toHaveCount(2)

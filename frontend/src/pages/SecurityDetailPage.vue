@@ -162,7 +162,6 @@ watch(
     <div :class="['detail-layout', { 'detail-layout--with-aside': activePositions.length > 0 }]">
       <aside v-if="activePositions.length" class="detail-pos-aside" aria-label="活动仓位快速切换">
         <ActivePositionList
-          v-model:show-closed="preferences.includeClosed"
           :positions="activePositions"
           :total-open-positions="ledger.dashboard?.summary.totalOpenPositions ?? activePositions.length"
           :currency="currency"

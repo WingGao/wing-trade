@@ -145,6 +145,14 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     return map
   })
 
+  const bySymbolKey = computed(() => {
+    const map = new Map<string, WatchlistItem>()
+    for (const item of items.value) {
+      map.set(`${item.market.trim().toUpperCase()}:${item.symbol.trim().toUpperCase()}`, item)
+    }
+    return map
+  })
+
   /** 加载指定账户的关注列表，带代次防并发覆盖。 */
   async function load(targetAccountId?: string): Promise<WatchlistItem[]> {
     const generation = ++requestGeneration
@@ -180,10 +188,19 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     }
   }
 
+  /** 判断目标账户是否与当前本地缓存所属账户一致。 */
+  function isCurrentAccount(targetAccountId?: string | null): boolean {
+    return !accountId.value || !targetAccountId || targetAccountId === accountId.value
+  }
+
   /** 新增或幂等更新关注证券。 */
   async function add(payload: WatchlistUpsertPayload, targetAccountId?: string): Promise<WatchlistItem> {
     const saved = await api.addWatchlist(payload, targetAccountId)
-    upsertLocal(saved)
+    const resolvedAccount = targetAccountId || payload.accountId || saved.accountId
+    if (isCurrentAccount(resolvedAccount)) {
+      if (!accountId.value && resolvedAccount) accountId.value = resolvedAccount
+      upsertLocal(saved)
+    }
     return saved
   }
 
@@ -194,20 +211,31 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     targetAccountId?: string,
   ): Promise<WatchlistItem> {
     const saved = await api.updateWatchlist(securityId, payload, targetAccountId)
-    upsertLocal(saved)
+    const resolvedAccount = targetAccountId || saved.accountId
+    if (isCurrentAccount(resolvedAccount)) {
+      upsertLocal(saved)
+    }
     return saved
   }
 
   /** 取消关注指定证券并同步清理本地状态。 */
   async function remove(securityId: string, targetAccountId?: string): Promise<void> {
     await api.removeWatchlist(securityId, targetAccountId)
-    items.value = items.value.filter((item) => item.securityId !== securityId)
+    if (isCurrentAccount(targetAccountId)) {
+      items.value = items.value.filter((item) => item.securityId !== securityId)
+    }
   }
 
   /** 查询指定证券是否处于关注中。 */
   function findBySecurityId(securityId?: string | null): WatchlistItem | undefined {
     if (!securityId) return undefined
     return bySecurityId.value.get(securityId)
+  }
+
+  /** 按市场与代码查询当前账户是否已关注该证券。 */
+  function findBySymbol(market?: string | null, symbol?: string | null): WatchlistItem | undefined {
+    if (!market || !symbol) return undefined
+    return bySymbolKey.value.get(`${market.trim().toUpperCase()}:${symbol.trim().toUpperCase()}`)
   }
 
   /** 退出登录或切账户时清空本地缓存。 */
@@ -229,6 +257,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     update,
     remove,
     findBySecurityId,
+    findBySymbol,
     clear,
   }
 })
