@@ -3,6 +3,12 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api/client'
 import type { StrategyRow } from '../api/types'
+import { useAccountsStore } from '../stores/accounts'
+import {
+  calculateAccountTradeFees,
+  formatAccountFeeSummary,
+  hasConfiguredCnFeeRates,
+} from '../utils/accountFees'
 import { quantityUnit } from '../utils/format'
 import { findBestBuyStrategyRow, formatStrategyRowOptionLabel } from '../utils/strategyMatch'
 import { nowBeijingPickerValue, toAwareBeijingIso } from '../utils/time'
@@ -19,12 +25,29 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ saved: [] }>()
 const visible = defineModel<boolean>({ default: false })
+const accountsStore = useAccountsStore()
 const { isMobile } = useViewport()
 const saving = ref(false)
 const isUS = computed(() => props.currency === 'USD')
 const allowDecimalQty = computed(() => Boolean(props.isFund) || isUS.value)
+const showStampDuty = computed(() => !isUS.value && !props.isFund)
 const currencySymbol = computed(() => (isUS.value ? '$' : '¥'))
 const unitLabel = computed(() => quantityUnit(props.isFund))
+const targetAccount = computed(() => {
+  const targetId = props.accountId || accountsStore.activeAccountId
+  return accountsStore.accounts.find((item) => item.id === targetId) ?? accountsStore.activeAccount
+})
+const feeSummaryText = computed(() =>
+  showStampDuty.value ? formatAccountFeeSummary(targetAccount.value) : '',
+)
+const hasAccountFeeConfig = computed(() =>
+  showStampDuty.value && hasConfiguredCnFeeRates(targetAccount.value),
+)
+const manualFeeOverride = reactive({
+  commission: false,
+  stampDuty: false,
+})
+const hasManualFeeOverride = computed(() => manualFeeOverride.commission || manualFeeOverride.stampDuty)
 const form = reactive({
   qty: '',
   price: '',
@@ -101,16 +124,62 @@ function handleStrategySelectChange(): void {
   userTouchedStrategy.value = true
 }
 
+/** 按当前账户 A 股费率自动计算并回填未被手工锁定的佣金与印花税。 */
+function applyAutoFees(): void {
+  const result = calculateAccountTradeFees({
+    account: targetAccount.value,
+    side: 'BUY',
+    qty: form.qty,
+    price: form.price,
+    isFund: props.isFund,
+  })
+  if (!result.applicable || !result.hasRateConfig) return
+  if (!manualFeeOverride.commission) {
+    form.commission = result.commission
+  }
+  if (!manualFeeOverride.stampDuty) {
+    form.stampDuty = result.stampDuty
+  }
+}
+
+/** 记录用户手工编辑了买入佣金或印花税，锁定对应字段不被自动覆盖。 */
+function markFeeManuallyEdited(field: 'commission' | 'stampDuty'): void {
+  manualFeeOverride[field] = true
+}
+
+/** 解除手工费用覆盖锁定并按当前账户费率重新计算佣金与印花税。 */
+function resetAutoFees(): void {
+  manualFeeOverride.commission = false
+  manualFeeOverride.stampDuty = false
+  applyAutoFees()
+}
+
 watch(visible, (open) => {
   if (open) {
     form.executedAt = nowBeijingPickerValue()
     form.qty = formatPrefillNumber(props.initialQty)
     form.price = formatPrefillNumber(props.initialPrice)
+    form.commission = ''
+    form.stampDuty = ''
+    form.transferFee = ''
+    form.otherFee = ''
+    manualFeeOverride.commission = false
+    manualFeeOverride.stampDuty = false
     selectedStrategyRowId.value = ''
     userTouchedStrategy.value = Boolean(props.initialStrategyRowId)
+    applyAutoFees()
     void loadStrategyRows()
   }
 })
+
+watch(
+  () => [form.qty, form.price, targetAccount.value, props.isFund] as const,
+  () => {
+    if (visible.value) {
+      applyAutoFees()
+    }
+  },
+)
 
 watch(
   () => form.price,
@@ -175,7 +244,18 @@ async function submit() {
         <div class="strategy-hint">提交买入后，所选待执行档位将自动更新为「已买入」</div>
       </el-form-item>
       <el-form-item label="成交时间"><el-date-picker v-model="form.executedAt" type="datetime" value-format="YYYY-MM-DDTHH:mm" /></el-form-item>
-      <el-form-item :label="isFund ? '申购费' : '佣金'"><el-input v-model="form.commission" inputmode="decimal" placeholder="默认 0" /></el-form-item>
+      <el-form-item :label="isFund ? '申购费' : '佣金'">
+        <el-input v-model="form.commission" inputmode="decimal" placeholder="默认 0" @input="markFeeManuallyEdited('commission')" />
+      </el-form-item>
+      <el-form-item v-if="showStampDuty" label="印花税">
+        <el-input v-model="form.stampDuty" inputmode="decimal" placeholder="默认 0" @input="markFeeManuallyEdited('stampDuty')" />
+      </el-form-item>
+      <div v-if="feeSummaryText" class="fee-auto-bar">
+        <span>已按账户费率自动计算：{{ feeSummaryText }}</span>
+        <el-button v-if="hasAccountFeeConfig && hasManualFeeOverride" type="primary" link size="small" @click="resetAutoFees">
+          按费率重算
+        </el-button>
+      </div>
       <el-form-item v-if="!isFund" :label="isUS ? '平台/监管费' : '其他费用'"><el-input v-model="form.otherFee" inputmode="decimal" placeholder="默认 0" /></el-form-item>
     </el-form>
     <template #footer><el-button @click="visible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submit">保存买入</el-button></template>
@@ -185,4 +265,5 @@ async function submit() {
 .buy-trade-form :deep(.el-date-editor) { width: 100%; }
 .strategy-select { width: 100%; }
 .strategy-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.4; margin-top: 4px; }
+.fee-auto-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: -6px 0 12px; padding: 6px 10px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 12px; color: var(--el-text-color-secondary); }
 </style>

@@ -11,6 +11,7 @@ from app.db.base import Base, ExactDecimal
 from app.domain.enums import (
     CalcBasis,
     CycleStatus,
+    FeeChargeSide,
     LotStatus,
     StrategyRowStatus,
     TargetStatus,
@@ -28,6 +29,8 @@ def utcnow() -> datetime:
 
 
 class Account(Base):
+    """资金账户表，CNY 账户支持维护 A 股默认佣金与印花税费率配置。"""
+
     __tablename__ = "accounts"
     __table_args__ = (Index("ix_accounts_user_id", "user_id"),)
 
@@ -36,6 +39,21 @@ class Account(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     broker: Mapped[str | None] = mapped_column(String(128))
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="CNY")
+    commission_rate: Mapped[Decimal] = mapped_column(
+        ExactDecimal(6), nullable=False, default=Decimal("0.000000"), server_default="0.000000"
+    )
+    commission_min: Mapped[Decimal] = mapped_column(
+        ExactDecimal(4), nullable=False, default=Decimal("0.0000"), server_default="0.0000"
+    )
+    commission_side: Mapped[str] = mapped_column(
+        String(8), nullable=False, default=FeeChargeSide.BOTH.value, server_default=FeeChargeSide.BOTH.value
+    )
+    stamp_duty_rate: Mapped[Decimal] = mapped_column(
+        ExactDecimal(6), nullable=False, default=Decimal("0.000000"), server_default="0.000000"
+    )
+    stamp_duty_side: Mapped[str] = mapped_column(
+        String(8), nullable=False, default=FeeChargeSide.SELL.value, server_default=FeeChargeSide.SELL.value
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     strategies: Mapped[list[Strategy]] = relationship(back_populates="account", cascade="all, delete-orphan")

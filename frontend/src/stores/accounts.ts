@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '../api/client'
-import type { Account, Currency } from '../api/types'
+import type { Account, AccountCreatePayload, AccountUpdatePayload } from '../api/types'
 import { useAuthStore } from './auth'
 
 const STORAGE_PREFIX = 'wing_trade_active_account:'
@@ -76,20 +76,40 @@ export const useAccountsStore = defineStore('accounts', () => {
   }
 
   /** 创建新的资金账户（CNY 或 USD），并将其设为当前活跃账户。 */
-  async function createAccount(payload: {
-    name: string
-    currency: Currency
-    broker?: string | null
-  }): Promise<Account> {
-    const created = await api.createAccount({
+  async function createAccount(payload: AccountCreatePayload): Promise<Account> {
+    const body: Record<string, unknown> = {
       name: payload.name.trim(),
       currency: payload.currency,
       broker: payload.broker?.trim() || null,
-    })
+    }
+    if (payload.currency === 'CNY') {
+      if (payload.commissionRate !== undefined) body.commissionRate = payload.commissionRate
+      if (payload.commissionMin !== undefined) body.commissionMin = payload.commissionMin
+      if (payload.commissionSide !== undefined) body.commissionSide = payload.commissionSide
+      if (payload.stampDutyRate !== undefined) body.stampDutyRate = payload.stampDutyRate
+      if (payload.stampDutySide !== undefined) body.stampDutySide = payload.stampDutySide
+    }
+    const created = await api.createAccount(body)
     accounts.value = [...accounts.value, created]
     activeAccountId.value = created.id
     persistAccountId(created.id)
     return created
+  }
+
+  /** 更新已有资金账户的名称、券商或 CNY 费率配置，并同步更新本地账户缓存。 */
+  async function updateAccount(accountId: string, payload: AccountUpdatePayload): Promise<Account> {
+    const body: Record<string, unknown> = {}
+    if (payload.name !== undefined) body.name = payload.name.trim()
+    if (payload.broker !== undefined) body.broker = payload.broker?.trim() || null
+    if (payload.commissionRate !== undefined) body.commissionRate = payload.commissionRate
+    if (payload.commissionMin !== undefined) body.commissionMin = payload.commissionMin
+    if (payload.commissionSide !== undefined) body.commissionSide = payload.commissionSide
+    if (payload.stampDutyRate !== undefined) body.stampDutyRate = payload.stampDutyRate
+    if (payload.stampDutySide !== undefined) body.stampDutySide = payload.stampDutySide
+
+    const updated = await api.updateAccount(accountId, body)
+    accounts.value = accounts.value.map((item) => (item.id === updated.id ? updated : item))
+    return updated
   }
 
   /** 退出登录或切换用户时清空内存中的账户缓存。 */
@@ -107,6 +127,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     loadAccounts,
     setActiveAccount,
     createAccount,
+    updateAccount,
     reset,
   }
 })

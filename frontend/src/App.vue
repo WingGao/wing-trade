@@ -22,6 +22,15 @@
             :value="account.id"
           />
         </el-select>
+        <button
+          v-if="accountsStore.activeAccount"
+          type="button"
+          class="m-add-account-btn"
+          title="编辑当前账户与费率"
+          @click="openEditAccount"
+        >
+          费
+        </button>
         <button type="button" class="m-add-account-btn" title="新建账户" @click="openCreateAccount">+</button>
         <button
           type="button"
@@ -91,6 +100,15 @@
                 :value="account.id"
               />
             </el-select>
+            <el-button
+              v-if="accountsStore.activeAccount"
+              size="small"
+              plain
+              title="编辑当前账户与费率"
+              @click="openEditAccount"
+            >
+              费率设置
+            </el-button>
             <el-button size="small" plain @click="openCreateAccount">+ 新建账户</el-button>
           </div>
           <el-button
@@ -116,6 +134,7 @@
     </el-container>
   </el-container>
   <CreateAccountDialog v-if="auth.user" v-model="createAccountVisible" :default-currency="createDefaultCurrency" />
+  <EditAccountDialog v-if="auth.user" v-model="editAccountVisible" :account="accountsStore.activeAccount" />
 </template>
 
 <script setup lang="ts">
@@ -124,6 +143,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { setUnauthorizedHandler } from './api/client'
 import type { Currency, DashboardPosition } from './api/types'
 import CreateAccountDialog from './components/CreateAccountDialog.vue'
+import EditAccountDialog from './components/EditAccountDialog.vue'
 import { useAccountsStore } from './stores/accounts'
 import { useAuthStore } from './stores/auth'
 import { useLedgerStore } from './stores/ledger'
@@ -141,6 +161,7 @@ const router = useRouter()
 const { isMobile } = useViewport()
 const loggingOut = ref(false)
 const createAccountVisible = ref(false)
+const editAccountVisible = ref(false)
 const createDefaultCurrency = ref<Currency>('USD')
 let accountSwitchSequence = 0
 
@@ -201,6 +222,12 @@ function openCreateAccount(): void {
   const hasUsd = accountsStore.accounts.some((item) => item.currency === 'USD')
   createDefaultCurrency.value = hasUsd ? 'CNY' : 'USD'
   createAccountVisible.value = true
+}
+
+/** 打开当前活跃资金账户的编辑与费率设置弹窗。 */
+function openEditAccount(): void {
+  if (!accountsStore.activeAccount) return
+  editAccountVisible.value = true
 }
 
 /** 处理主动退出登录并返回登录页。 */

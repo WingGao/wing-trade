@@ -1,5 +1,7 @@
 export type Currency = 'CNY' | 'USD'
 
+export type FeeChargeSide = 'BOTH' | 'BUY' | 'SELL'
+
 export type UserRole = 'ADMIN' | 'USER'
 
 export type UserStatus = 'INVITED' | 'ACTIVE' | 'DISABLED'
@@ -44,6 +46,30 @@ export interface Account {
   id: string
   name: string
   currency: Currency
+  broker?: string | null
+  commissionRate?: string
+  commissionMin?: string
+  commissionSide?: FeeChargeSide
+  stampDutyRate?: string
+  stampDutySide?: FeeChargeSide
+}
+
+export interface AccountFeeRatePayload {
+  commissionRate?: string
+  commissionMin?: string
+  commissionSide?: FeeChargeSide
+  stampDutyRate?: string
+  stampDutySide?: FeeChargeSide
+}
+
+export interface AccountCreatePayload extends AccountFeeRatePayload {
+  name: string
+  currency: Currency
+  broker?: string | null
+}
+
+export interface AccountUpdatePayload extends AccountFeeRatePayload {
+  name?: string
   broker?: string | null
 }
 

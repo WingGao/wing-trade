@@ -77,3 +77,12 @@ class StrategyRowStatus(_ValueEnum):
     COMPLETED = "COMPLETED"
 
 
+class FeeChargeSide(_ValueEnum):
+    """交易费用收取方向：双向、仅买入或仅卖出。"""
+
+    BOTH = "BOTH"
+    BUY = "BUY"
+    SELL = "SELL"
+
+
+

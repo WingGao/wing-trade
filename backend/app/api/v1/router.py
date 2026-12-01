@@ -25,7 +25,7 @@ from app.api.deps import (
     resolve_user_trade,
     validate_account_security,
 )
-from app.api.schemas.account import AccountCreate
+from app.api.schemas.account import AccountCreate, AccountUpdate
 from app.api.schemas.dashboard import DashboardRead
 from app.api.schemas.security import (
     SecurityCreate,
@@ -181,7 +181,18 @@ router.include_router(notifications_router)
 
 
 def account_data(account: Account) -> dict[str, Any]:
-    return {"id": account.id, "name": account.name, "currency": account.currency, "broker": account.broker}
+    """序列化资金账户基础信息与 A 股默认佣金/印花税费率配置。"""
+    return {
+        "id": account.id,
+        "name": account.name,
+        "currency": account.currency,
+        "broker": account.broker,
+        "commissionRate": _fmt(account.commission_rate, 6),
+        "commissionMin": _fmt(account.commission_min, 4),
+        "commissionSide": account.commission_side,
+        "stampDutyRate": _fmt(account.stamp_duty_rate, 6),
+        "stampDutySide": account.stamp_duty_side,
+    }
 
 
 def security_data(security: Security) -> dict[str, Any]:
@@ -420,18 +431,61 @@ def create_account(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """为当前登录用户创建新资金账户并初始化默认策略。"""
+    """为当前登录用户创建新资金账户并初始化默认策略，CNY 账户保存费率配置。"""
     begin_write(session)
     try:
+        is_cny = payload.currency == "CNY"
         account = Account(
             user_id=current_user.id,
             name=payload.name,
             currency=payload.currency,
             broker=payload.broker,
+            commission_rate=payload.commission_rate if is_cny else Decimal("0"),
+            commission_min=payload.commission_min if is_cny else Decimal("0"),
+            commission_side=payload.commission_side if is_cny else "BOTH",
+            stamp_duty_rate=payload.stamp_duty_rate if is_cny else Decimal("0"),
+            stamp_duty_side=payload.stamp_duty_side if is_cny else "SELL",
         )
         session.add(account)
         session.flush()
         session.add(Strategy(account_id=account.id, name="DEFAULT"))
+        session.flush()
+        finish_write(session, True)
+        return account_data(account)
+    except Exception:
+        finish_write(session, False)
+        raise
+
+
+@router.patch("/accounts/{account_id}")
+def update_account(
+    account_id: str,
+    payload: AccountUpdate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """更新当前用户所属资金账户的名称、券商及 CNY 账户的佣金/印花税费率配置。"""
+    begin_write(session)
+    try:
+        account = session.get(Account, account_id)
+        if account is None or account.user_id != current_user.id:
+            raise EntityNotFoundError(f"账户不存在：{account_id}")
+        fields = payload.model_fields_set
+        if "name" in fields and payload.name is not None:
+            account.name = payload.name
+        if "broker" in fields:
+            account.broker = payload.broker
+        if account.currency == "CNY":
+            if "commission_rate" in fields and payload.commission_rate is not None:
+                account.commission_rate = payload.commission_rate
+            if "commission_min" in fields and payload.commission_min is not None:
+                account.commission_min = payload.commission_min
+            if "commission_side" in fields and payload.commission_side is not None:
+                account.commission_side = payload.commission_side
+            if "stamp_duty_rate" in fields and payload.stamp_duty_rate is not None:
+                account.stamp_duty_rate = payload.stamp_duty_rate
+            if "stamp_duty_side" in fields and payload.stamp_duty_side is not None:
+                account.stamp_duty_side = payload.stamp_duty_side
         session.flush()
         finish_write(session, True)
         return account_data(account)

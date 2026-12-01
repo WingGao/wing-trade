@@ -31,8 +31,9 @@ def test_startup_schema_migrates_empty_database(tmp_path: Path) -> None:
             'buyback_alert_deliveries',
             'security_daily_metrics',
             'security_strategy_rows',
+            'strategy_alert_deliveries',
         } <= tables
-        assert revision == '0009_security_strategy_rows'
+        assert revision == '0011_account_fee_rates'
     finally:
         engine.dispose()
 
@@ -68,7 +69,7 @@ def test_startup_schema_adopts_legacy_sqlite_without_data_loss(tmp_path: Path) -
             ).scalar_one()
             integrity = connection.execute(text('PRAGMA integrity_check')).scalar_one()
         assert count == 1
-        assert revision == '0009_security_strategy_rows'
+        assert revision == '0011_account_fee_rates'
         assert integrity == 'ok'
     finally:
         engine.dispose()

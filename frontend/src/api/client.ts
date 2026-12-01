@@ -53,6 +53,9 @@ export const api = {
   adminUpdateUserStatus: (userId: string, status: 'ACTIVE' | 'DISABLED') => request<AuthMeRead>(`/admin/users/${userId}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   accounts: () => request<Account[]>('/accounts'),
   createAccount: (payload: Record<string, unknown>) => request<Account>('/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  /** 更新当前用户指定资金账户的名称、券商及 CNY 费率配置。 */
+  updateAccount: (accountId: string, payload: Record<string, unknown>) =>
+    request<Account>(`/accounts/${accountId}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   positions: (includeClosed = false) => request<Position[]>(`/positions?${query({ includeClosed })}`),
   summary: (accountId?: string) => request<AnalyticsSummary>(`/analytics/summary?${query({ accountId })}`),
   /** 读取同时包含账务、行情和估值的一致性首页快照。 */

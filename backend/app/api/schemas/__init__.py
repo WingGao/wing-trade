@@ -1,4 +1,4 @@
-from .account import AccountCreate, AccountRead
+from .account import AccountCreate, AccountRead, AccountUpdate
 from .analytics import AnalyticsSummaryRead
 from .common import ErrorResponse
 from .dashboard import (
@@ -29,6 +29,7 @@ __all__ = [
     "AnalyticsSummaryRead",
     "AccountCreate",
     "AccountRead",
+    "AccountUpdate",
     "BuyTradeRequest",
     "CycleRead",
     "DashboardPositionRead",
