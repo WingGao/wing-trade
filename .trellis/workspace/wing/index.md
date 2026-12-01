@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 40
+- **Total Sessions**: 41
 - **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~963 | Active |
+| `journal-1.md` | ~996 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 41 | 2026-12-01 | 管理员跨用户全量读写与个股CSV批量导入收尾归档 | `94c302c`, `f138565` | `master` |
 | 40 | 2026-12-01 | A股账户维度增加佣金与印花税费率配置 | `fa7cf47` | `master` |
 | 39 | 2026-12-01 | 股价图新增日K/周K/月K/季K多周期切换与分层持久化缓存 | `fc616ab` | `master` |
 | 38 | 2026-12-01 | 重算保留卖出配对、新增最低优先策略与编辑卖出关联批次 | `27a1fb7` | `master` |

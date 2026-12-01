@@ -961,3 +961,36 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 41: 管理员跨用户全量读写与个股CSV批量导入收尾归档
+<!-- trellis-session: v=2 fp=0d407fe26adff838 -->
+
+**Date**: 2026-12-01
+**Task**: 管理员跨用户全量读写与个股CSV批量导入收尾归档
+**Branch**: `master`
+
+### Summary
+
+实现管理员从用户管理新开多标签页进入并全量读写已激活/已禁用用户账户（URL /u/:userId + X-Acting-User-Id / SSE actingUserId + 审计保留真实管理员）；合并归档个股交易 CSV 批量导入与最高优先匹配策略及长图切割脚本。
+
+### Main Changes
+
+- 新增后端有效主体依赖 get_effective_user 与 GET /admin/users/{user_id}，全量业务接口与企微通知接入代管上下文并保留真实管理员审计
+- 前端新增 /u/:userId/* 代管路由、多标签页独立上下文、用户管理「进入账户」新标签页入口与桌面/移动端代管横幅，沉淀跨层规范 admin-acting-context.md
+- 合入并归档个股交易 CSV 批量导入与最高优先匹配策略任务及 split_img.py 长图切割脚本
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `94c302c` | feat: 支持管理员跨用户多标签页全量读写及个股交易CSV批量导入与最高优先匹配 |
+| `f138565` | chore: 新增个股交易长图切割工具脚本与 justfile 入口 |
+
+### Testing
+
+- [OK] 后端 pytest 定向与集成测试 31 passed；前端 vue-tsc --noEmit、vite build 与 Playwright 单元测试 8 passed
+
+### Status
+
+[OK] **Completed**
