@@ -939,3 +939,25 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 40: A股账户维度增加佣金与印花税费率配置
+<!-- trellis-session: v=2 fp=a12e37c01654d37d -->
+
+**Date**: 2026-12-01
+**Task**: A股账户维度增加佣金与印花税费率配置
+**Branch**: `master`
+
+### Summary
+
+新增 accounts 表 5 个 A 股费率配置列及 0011 平滑迁移，新增 PATCH /api/v1/accounts/{account_id} 编辑接口，扩展前端新建/编辑账户费率弹窗与顶栏入口，并在买入弹窗与卖出抽屉中集成定点高精度实时算费、手工覆盖锁定与一键重算。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fa7cf47` | feat: 为A股账户维度增加佣金与印花税费率配置及自动计算 |
+
+### Status
+
+[OK] **Completed**
