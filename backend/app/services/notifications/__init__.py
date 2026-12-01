@@ -8,16 +8,20 @@ from .channels import (
     validate_wecom_webhook_url,
 )
 from .formatter import (
+    StrategyAlertItem,
     TakeProfitAlertItem,
+    build_strategy_alert_markdown_batches,
     format_take_profit_markdown_batches,
     format_test_markdown,
 )
 
 __all__ = [
     "PushChannel",
+    "StrategyAlertItem",
     "TakeProfitAlertItem",
     "WECOM_CHANNEL_TYPE",
     "WeComWebhookChannel",
+    "build_strategy_alert_markdown_batches",
     "format_take_profit_markdown_batches",
     "format_test_markdown",
     "mask_wecom_webhook_url",

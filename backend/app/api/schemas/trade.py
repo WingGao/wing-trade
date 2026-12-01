@@ -30,6 +30,7 @@ class BuyTradeRequest(FeeFields):
     external_trade_id: str | None = None
     import_batch_id: str | None = None
     memo: str | None = None
+    strategy_row_id: str | None = None
 
 
 class MatchRequestRead(APIModel):
@@ -44,7 +45,7 @@ class SellPreviewRequest(BuyTradeRequest):
 
 
 class SellTradeRequest(SellPreviewRequest):
-    pass
+    strategy_row_ids: list[str] | None = None
 
 
 class VoidTradeRequest(APIModel):

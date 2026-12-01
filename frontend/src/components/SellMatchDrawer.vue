@@ -2,9 +2,10 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api/client'
-import type { Currency, Lot, SellPreview } from '../api/types'
+import type { Currency, Lot, SellPreview, StrategyRow } from '../api/types'
 import { useWatchlistStore } from '../stores/watchlist'
 import { formatDateTime, formatMoney, formatQuantity, priceDigits, quantityUnit, trendClass } from '../utils/format'
+import { findBestSellStrategyRows, formatStrategyRowOptionLabel } from '../utils/strategyMatch'
 import {
   buildManualSelectionsFromMatches,
   buildManualSelectionsFromPreview,
@@ -41,8 +42,10 @@ const props = defineProps<{
   accountId?: string
   currency?: Currency
   isFund?: boolean
+  initialPrice?: string
   initialQty?: string
   initialMatches?: ManualSellMatchItem[]
+  initialStrategyRowId?: string | null
 }>()
 const emit = defineEmits<{ saved: [] }>()
 const visible = defineModel<boolean>({ default: false })
@@ -50,6 +53,8 @@ const watchlistStore = useWatchlistStore()
 const { isMobile } = useViewport()
 const isUS = computed(() => props.currency === 'USD')
 const allowDecimalQty = computed(() => Boolean(props.isFund) || isUS.value)
+const currencySymbol = computed(() => (isUS.value ? '$' : '¥'))
+const unitLabel = computed(() => quantityUnit(props.isFund))
 const qtyTarget = computed(() => ({ currency: props.currency, securityType: props.isFund ? 'FUND' : 'STOCK' }))
 const form = reactive({ qty: '', price: '', executedAt: nowBeijingPickerValue(), commission: '', otherFee: '' })
 const matchMode = ref<SellMatchMode>('EQUAL')
@@ -62,6 +67,86 @@ const previewInput = ref<PreviewInput | null>(null)
 const loading = ref(false)
 const submitting = ref(false)
 let previewGeneration = 0
+
+const strategyRows = ref<StrategyRow[]>([])
+const loadingStrategyRows = ref(false)
+const selectedStrategyRowIds = ref<string[]>([])
+const userTouchedStrategy = ref(false)
+let strategyLoadGeneration = 0
+
+/** 当前标的已买入（BOUGHT）状态的策略档位列表。 */
+const boughtStrategyRows = computed(() =>
+  strategyRows.value.filter((row) => row.status === 'BOUGHT'),
+)
+
+/** 收集当前拟卖出批次的买入价列表，供无卖出价的策略档位兜底匹配。 */
+const candidateLotBuyPrices = computed<string[]>(() => {
+  const lotById = new Map(sellableLots.value.map((lot) => [lot.id, lot]))
+  const selectedLots: Lot[] = []
+  if (matchMode.value === 'MANUAL') {
+    for (const lot of sellableLots.value) {
+      if (manualSelections.value[lot.id]?.checked) {
+        selectedLots.push(lot)
+      }
+    }
+  } else if (preview.value?.matches.length) {
+    for (const match of preview.value.matches) {
+      const lot = lotById.get(match.lotId)
+      if (lot) selectedLots.push(lot)
+    }
+  }
+  const sourceLots = selectedLots.length > 0 ? selectedLots : sellableLots.value
+  return sourceLots.map((lot) => resolveSellLotPrice(lot)).filter((p): p is string => Boolean(p))
+})
+
+/** 按当前卖出价或批次买入价自动预选偏差 ±5% 内最接近的已买入策略档位。 */
+function autoSelectSellStrategyRows(): void {
+  if (userTouchedStrategy.value) return
+  selectedStrategyRowIds.value = findBestSellStrategyRows(
+    boughtStrategyRows.value,
+    form.price,
+    candidateLotBuyPrices.value,
+  )
+}
+
+/** 异步拉取当前标的的买卖策略档位，并用代次防止切换串台。 */
+async function loadStrategyRows(): Promise<void> {
+  if (!props.securityId) {
+    strategyRows.value = []
+    return
+  }
+  const gen = ++strategyLoadGeneration
+  loadingStrategyRows.value = true
+  try {
+    const rows = await api.strategyRows(props.securityId)
+    if (gen !== strategyLoadGeneration || !visible.value) return
+    strategyRows.value = rows
+    if (props.initialStrategyRowId) {
+      const exists = rows.some(
+        (row) => row.id === props.initialStrategyRowId && row.status === 'BOUGHT',
+      )
+      if (exists) {
+        selectedStrategyRowIds.value = [props.initialStrategyRowId]
+        userTouchedStrategy.value = true
+        return
+      }
+    }
+    autoSelectSellStrategyRows()
+  } catch {
+    if (gen === strategyLoadGeneration) {
+      strategyRows.value = []
+    }
+  } finally {
+    if (gen === strategyLoadGeneration) {
+      loadingStrategyRows.value = false
+    }
+  }
+}
+
+/** 记录用户手动调整过卖出关联策略选择，避免后续价格变动覆盖用户意愿。 */
+function handleStrategySelectChange(): void {
+  userTouchedStrategy.value = true
+}
 
 /** 筛选当前证券可卖出的未结清批次（按买入时间倒序）。 */
 const sellableLots = computed(() => filterSellableLots(props.lots))
@@ -221,9 +306,12 @@ watch(currentPreviewKey, invalidatePreview)
 watch(visible, (open) => {
   if (open) {
     form.executedAt = nowBeijingPickerValue()
+    form.price = props.initialPrice ? String(Number(props.initialPrice) || '') : ''
     watchAfterClear.value = false
     watchTargetBuyPrice.value = ''
     watchAlertEnabled.value = false
+    selectedStrategyRowIds.value = []
+    userTouchedStrategy.value = Boolean(props.initialStrategyRowId)
     if (props.initialMatches && props.initialMatches.length > 0) {
       const nextSelections = buildManualSelectionsFromMatches(sellableLots.value, props.initialMatches)
       manualSelections.value = nextSelections
@@ -239,10 +327,20 @@ watch(visible, (open) => {
         form.qty = normalizeQtyString(props.initialQty)
       }
     }
+    void loadStrategyRows()
   } else {
     invalidatePreview()
   }
 }, { immediate: true })
+
+watch(
+  () => [form.price, candidateLotBuyPrices.value.join(',')] as const,
+  () => {
+    if (visible.value) {
+      autoSelectSellStrategyRows()
+    }
+  },
+)
 
 watch(watchTargetBuyPrice, (next) => {
   if (!next.trim() && watchAlertEnabled.value) {
@@ -320,6 +418,7 @@ async function submit() {
       otherFee: previewInput.value.otherFee,
       clientRequestId: crypto.randomUUID(),
       matches: preview.value.matches.map((match) => ({ lotId: match.lotId, matchedQty: match.matchedQty })),
+      strategyRowIds: selectedStrategyRowIds.value.length > 0 ? selectedStrategyRowIds.value : undefined,
     })
     if (showClearWatchOption.value && watchAfterClear.value) {
       const rawPrice = watchTargetBuyPrice.value.trim()
@@ -364,6 +463,27 @@ async function submit() {
     <el-form class="sell-form" :label-position="isMobile ? 'top' : 'right'" :label-width="isMobile ? undefined : '96px'">
       <el-form-item :label="isFund ? '赎回份额' : '卖出数量'"><el-input v-model="form.qty" :inputmode="allowDecimalQty ? 'decimal' : 'numeric'" :placeholder="isFund ? '支持小数份额' : isUS ? '支持碎股小数，如 0.5' : undefined" /></el-form-item>
       <el-form-item :label="isFund ? '单位净值' : '卖出价格'"><el-input v-model="form.price" inputmode="decimal" :placeholder="isFund ? '如 1.2345' : isUS ? '美元单价，如 235.00' : undefined" /></el-form-item>
+      <el-form-item v-if="boughtStrategyRows.length > 0" label="关联策略">
+        <el-select
+          v-model="selectedStrategyRowIds"
+          multiple
+          clearable
+          collapse-tags
+          collapse-tags-tooltip
+          :loading="loadingStrategyRows"
+          placeholder="不更新策略（偏差 ±5% 内自动预选，支持多选）"
+          style="width: 100%"
+          @change="handleStrategySelectChange"
+        >
+          <el-option
+            v-for="(row, idx) in boughtStrategyRows"
+            :key="row.id"
+            :label="formatStrategyRowOptionLabel(row, idx, { currencySymbol, unitLabel })"
+            :value="row.id"
+          />
+        </el-select>
+        <div class="sell-strategy-hint">提交卖出后，所选已买入档位将自动更新为「已完成」</div>
+      </el-form-item>
       <el-form-item label="成交时间"><el-date-picker v-model="form.executedAt" type="datetime" value-format="YYYY-MM-DDTHH:mm" /></el-form-item>
       <el-form-item :label="isFund ? '赎回费' : '佣金'"><el-input v-model="form.commission" inputmode="decimal" placeholder="默认 0" /></el-form-item>
       <el-form-item v-if="!isFund" :label="isUS ? '平台/监管费' : '其他费用'"><el-input v-model="form.otherFee" inputmode="decimal" placeholder="默认 0" /></el-form-item>
@@ -599,4 +719,5 @@ async function submit() {
 .m-match-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 0.9fr); gap: 6px; }
 .m-match-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; }
 .m-match-right { text-align: right; }
+.sell-strategy-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.4; margin-top: 4px; }
 </style>

@@ -303,3 +303,48 @@ class StrategyPlanService:
         )
         self.session.flush()
         return int(result.rowcount or 0)
+
+    def mark_row_bought(
+        self,
+        user_id: str,
+        security_id: str,
+        row_id: str,
+    ) -> SecurityStrategyRow:
+        """买入成交联动：校验策略行归属并将待执行（PENDING）档位流转为已买入（BOUGHT）。"""
+        self._require_security(security_id)
+        row = self._require_row(user_id, security_id, row_id)
+        if row.status == StrategyRowStatus.PENDING.value:
+            row.status = StrategyRowStatus.BOUGHT.value
+            self.session.flush()
+        return row
+
+    def mark_rows_completed(
+        self,
+        user_id: str,
+        security_id: str,
+        row_ids: list[str],
+    ) -> list[SecurityStrategyRow]:
+        """卖出成交联动：校验策略行归属并将已买入（BOUGHT）档位批量流转为已完成（COMPLETED）。"""
+        self._require_security(security_id)
+        unique_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in row_ids:
+            cleaned = str(raw_id).strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            unique_ids.append(cleaned)
+        updated: list[SecurityStrategyRow] = []
+        for row_id in unique_ids:
+            row = self._require_row(user_id, security_id, row_id)
+            if row.status == StrategyRowStatus.PENDING.value:
+                raise ValidationError(
+                    "待执行状态的策略档位不能直接通过卖出标记为已完成",
+                    details={"row_id": row_id, "status": row.status},
+                )
+            if row.status == StrategyRowStatus.BOUGHT.value:
+                row.status = StrategyRowStatus.COMPLETED.value
+            updated.append(row)
+        if updated:
+            self.session.flush()
+        return updated

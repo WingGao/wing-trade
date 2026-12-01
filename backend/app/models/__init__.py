@@ -19,7 +19,12 @@ from .ledger import (
     TradeMatch,
     WatchlistItem,
 )
-from .notification import BuybackAlertDelivery, NotificationChannel, ProfitAlertDelivery
+from .notification import (
+    BuybackAlertDelivery,
+    NotificationChannel,
+    ProfitAlertDelivery,
+    StrategyAlertDelivery,
+)
 
 __all__ = [
     "Account",
@@ -39,6 +44,7 @@ __all__ = [
     "SecurityDailyMetric",
     "SecurityStrategyRow",
     "Strategy",
+    "StrategyAlertDelivery",
     "Trade",
     "TradeMatch",
     "User",

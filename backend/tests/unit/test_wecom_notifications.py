@@ -17,8 +17,10 @@ from app.services.notifications.channels import (
 )
 from app.services.notifications.formatter import (
     BuybackAlertItem,
+    StrategyAlertItem,
     TakeProfitAlertItem,
     build_buyback_markdown_batches,
+    build_strategy_alert_markdown_batches,
     build_take_profit_markdown_batches,
     format_take_profit_markdown_batches,
     format_test_markdown,
@@ -222,3 +224,75 @@ def test_formatter_applies_red_up_green_down_colors() -> None:
     assert '<font color="comment">70.00</font>' in buyback_md
     assert '<font color="comment">0.00%</font>' in buyback_md
     assert '<font color="warning">+2.94%</font>' in buyback_md
+
+
+def test_strategy_formatter_applies_red_up_green_down_colors() -> None:
+    """策略到价提醒渲染应严格遵循红涨绿跌灰平与盘中估算灰标契约。"""
+    triggered_at = datetime(2026, 11, 26, 2, 30, 0, tzinfo=UTC)
+    buy_item = StrategyAlertItem(
+        user_id="user-1",
+        security_id="sec-1",
+        strategy_row_id="row-1",
+        alert_side="BUY",
+        target_signature="STRATEGY|BUY|10.000000",
+        security_name="平安银行",
+        canonical_symbol="SZ:000001",
+        market="SZ",
+        currency="CNY",
+        last_price=Decimal("9.800000"),
+        target_price=Decimal("10.000000"),
+        vs_target_pct=Decimal("-2.0000"),
+        planned_qty=Decimal("1000.0000"),
+        note="支撑位接回",
+        is_estimated=False,
+    )
+    sell_item = StrategyAlertItem(
+        user_id="user-1",
+        security_id="sec-2",
+        strategy_row_id="row-2",
+        alert_side="SELL",
+        target_signature="STRATEGY|SELL|1.200000",
+        security_name="华夏成长",
+        canonical_symbol="OF:000001",
+        market="OF",
+        currency="CNY",
+        last_price=Decimal("1.236000"),
+        target_price=Decimal("1.200000"),
+        vs_target_pct=Decimal("3.0000"),
+        planned_qty=Decimal("500.0000"),
+        note=None,
+        is_estimated=True,
+    )
+    flat_item = StrategyAlertItem(
+        user_id="user-1",
+        security_id="sec-3",
+        strategy_row_id="row-3",
+        alert_side="BUY",
+        target_signature="STRATEGY|BUY|50.000000",
+        security_name="美的集团",
+        canonical_symbol="SZ:000333",
+        market="SZ",
+        currency="CNY",
+        last_price=Decimal("50.000000"),
+        target_price=Decimal("50.000000"),
+        vs_target_pct=Decimal("0.0000"),
+        planned_qty=None,
+        note=None,
+        is_estimated=False,
+    )
+    batches = build_strategy_alert_markdown_batches(
+        [buy_item, sell_item, flat_item],
+        triggered_at=triggered_at,
+    )
+    assert len(batches) == 1
+    md = batches[0][1]
+    assert "### 策略到价提醒 · 命中 3 项" in md
+    assert "[策略买入]" in md
+    assert '<font color="info">9.80</font>' in md
+    assert '<font color="info">-2.00%</font>' in md
+    assert "[策略卖出]" in md
+    assert '<font color="comment">[盘中估算]</font>' in md
+    assert '<font color="warning">1.236</font>' in md
+    assert '<font color="warning">+3.00%</font>' in md
+    assert '<font color="comment">50.00</font>' in md
+    assert '<font color="comment">0.00%</font>' in md

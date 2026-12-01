@@ -62,6 +62,27 @@ class BuybackAlertItem:
     is_estimated: bool
 
 
+@dataclass(frozen=True, slots=True)
+class StrategyAlertItem:
+    """单条策略档位到价命中记录，用于渲染策略买入/卖出企微 Markdown 提醒。"""
+
+    user_id: str
+    security_id: str
+    strategy_row_id: str
+    alert_side: str
+    target_signature: str
+    security_name: str
+    canonical_symbol: str
+    market: str
+    currency: str
+    last_price: Decimal
+    target_price: Decimal
+    vs_target_pct: Decimal | None
+    planned_qty: Decimal | None
+    note: str | None
+    is_estimated: bool
+
+
 def _currency_symbol(currency: str) -> str:
     """返回币种展示符号。"""
     return "$" if currency.upper() == "USD" else "¥"
@@ -296,6 +317,87 @@ def build_buyback_markdown_batches(
 
     total_parts = len(raw_groups)
     batches: list[tuple[list[BuybackAlertItem], str]] = []
+    for part_idx, group in enumerate(raw_groups, start=1):
+        header = (
+            _build_header(part_idx, total_parts)
+            if total_parts > 1
+            else _build_header()
+        )
+        batch_items = [item for item, _ in group]
+        batch_text = header + "\n\n".join(block for _, block in group)
+        batches.append((batch_items, batch_text))
+    return batches
+
+
+def _render_strategy_block(index: int, item: StrategyAlertItem) -> str:
+    """将单条策略档位到价命中项渲染为紧凑易读的企微 Markdown 段落。"""
+    est_badge = ' <font color="comment">[盘中估算]</font>' if item.is_estimated else ""
+    price_label = "估算净值" if item.is_estimated else "最新价"
+    is_buy = item.alert_side.upper() == "BUY"
+    side_label = "策略买入" if is_buy else "策略卖出"
+    target_label = "策略买入价" if is_buy else "策略卖出价"
+    last_price_text = _fmt_price(item.last_price, market=item.market)
+    target_price_text = _fmt_price(item.target_price, market=item.market)
+    vs_target_text = _fmt_percent_value(item.vs_target_pct)
+    price_trend = (
+        item.vs_target_pct
+        if item.vs_target_pct is not None
+        else item.last_price - item.target_price
+    )
+    colored_last_price = _colorize_trend(last_price_text, price_trend)
+    colored_vs_target = _colorize_trend(vs_target_text, item.vs_target_pct)
+    lines = [
+        f"**{index}. {item.security_name}（{item.canonical_symbol}）** [{side_label}]{est_badge}",
+        f"> {price_label}：{colored_last_price}"
+        f" | {target_label}：{target_price_text}（{colored_vs_target}）",
+    ]
+    if item.planned_qty is not None:
+        qty_text = _fmt_qty(item.planned_qty, market=item.market)
+        lines.append(f"> 计划数量：{qty_text}")
+    if item.note:
+        lines.append(f"> 备注：{item.note}")
+    return "\n".join(lines)
+
+
+def build_strategy_alert_markdown_batches(
+    items: Sequence[StrategyAlertItem],
+    *,
+    triggered_at: datetime,
+    max_bytes: int = _WECOM_SAFE_MAX_BYTES,
+) -> list[tuple[list[StrategyAlertItem], str]]:
+    """将同一用户的多条策略档位到价命中分批渲染为不超过企微上限的 Markdown 卡片。"""
+    if not items:
+        return []
+    ts = triggered_at.astimezone(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    total = len(items)
+    rendered_pairs = [
+        (item, _render_strategy_block(idx + 1, item)) for idx, item in enumerate(items)
+    ]
+
+    def _build_header(part: int | None = None, total_parts: int | None = None) -> str:
+        """构造策略到价提醒卡片标题头部。"""
+        suffix = f"（{part}/{total_parts}）" if part is not None and total_parts is not None else ""
+        return f"### 策略到价提醒 · 命中 {total} 项{suffix}\n> 时间：{ts}（北京时间）\n\n"
+
+    raw_groups: list[list[tuple[StrategyAlertItem, str]]] = []
+    current_group: list[tuple[StrategyAlertItem, str]] = []
+    header_reserve = len(_build_header(99, 99).encode("utf-8"))
+    current_bytes = header_reserve
+
+    for pair in rendered_pairs:
+        block_bytes = len((pair[1] + "\n\n").encode("utf-8"))
+        if current_group and current_bytes + block_bytes > max_bytes:
+            raw_groups.append(current_group)
+            current_group = [pair]
+            current_bytes = header_reserve + block_bytes
+        else:
+            current_group.append(pair)
+            current_bytes += block_bytes
+    if current_group:
+        raw_groups.append(current_group)
+
+    total_parts = len(raw_groups)
+    batches: list[tuple[list[StrategyAlertItem], str]] = []
     for part_idx, group in enumerate(raw_groups, start=1):
         header = (
             _build_header(part_idx, total_parts)

@@ -13,6 +13,7 @@ import type {
   Quote,
   Security,
   SettledTradeDetail,
+  StrategyRow,
 } from '../api/types'
 import LotTable, { type LotSellPayload } from './LotTable.vue'
 import SettledTradeTable from './SettledTradeTable.vue'
@@ -93,9 +94,15 @@ const mutationActive = computed(() => activeMutations.value > 0)
 const pageError = ref('')
 const marketError = ref('')
 const buyVisible = ref(false)
+const buyInitialPrice = ref('')
+const buyInitialQty = ref('')
+const buyInitialStrategyRowId = ref<string | null>(null)
 const sellVisible = ref(false)
+const sellInitialPrice = ref('')
 const sellInitialQty = ref('')
 const sellInitialMatches = ref<ManualSellMatchItem[]>([])
+const sellInitialStrategyRowId = ref<string | null>(null)
+const strategyCardRef = ref<{ reload: () => Promise<void> } | null>(null)
 const tradeListCardRef = ref<{ reload: () => Promise<void> } | null>(null)
 const breakevenVisible = ref(false)
 const targetVisible = ref(false)
@@ -383,12 +390,13 @@ async function loadPanel(): Promise<void> {
   }
 }
 
-/** 操作成功或显示条件改变后，更新批次并通知父页面同步刷新。 */
+/** 操作成功或显示条件改变后，更新批次、策略表并通知父页面同步刷新。 */
 async function reloadLots(notifyMutated = false): Promise<void> {
   invalidateReads()
   try {
     await loadLots(true)
     if (notifyMutated) {
+      void strategyCardRef.value?.reload()
       void tradeListCardRef.value?.reload()
       emit('mutated')
     }
@@ -448,11 +456,42 @@ function addTarget(lot: Lot): void {
   targetVisible.value = true
 }
 
-/** 打开卖出配对抽屉，并按需预填指定数量与手动关联批次。 */
-function openSellDrawer(initialQty = '', initialMatches: ManualSellMatchItem[] = []): void {
+/** 打开买入弹窗，清空或按指定参数预填价格、数量与关联策略档位。 */
+function openBuyDialog(
+  initialPrice = '',
+  initialQty = '',
+  initialStrategyRowId: string | null = null,
+): void {
+  buyInitialPrice.value = initialPrice
+  buyInitialQty.value = initialQty
+  buyInitialStrategyRowId.value = initialStrategyRowId
+  buyVisible.value = true
+}
+
+/** 从策略表待执行档位一键带入买入价、数量与策略关联打开买入弹窗。 */
+function openBuyFromStrategy(row: StrategyRow): void {
+  if (!security.value || !accountId.value) return
+  openBuyDialog(row.buyPrice ?? '', row.buyQty ?? '', row.id)
+}
+
+/** 打开卖出配对抽屉，并按需预填指定数量、价格、手动关联批次与策略档位。 */
+function openSellDrawer(
+  initialQty = '',
+  initialMatches: ManualSellMatchItem[] = [],
+  initialPrice = '',
+  initialStrategyRowId: string | null = null,
+): void {
+  sellInitialPrice.value = initialPrice
   sellInitialQty.value = initialQty
   sellInitialMatches.value = initialMatches
+  sellInitialStrategyRowId.value = initialStrategyRowId
   sellVisible.value = true
+}
+
+/** 从策略表已买入档位一键带入卖出价、数量与策略关联打开卖出抽屉。 */
+function openSellFromStrategy(row: StrategyRow): void {
+  if (!security.value || !accountId.value || !hasOpenLots.value) return
+  openSellDrawer(row.sellQty ?? '', [], row.sellPrice ?? '', row.id)
 }
 
 /** 点击持仓批次的卖出按钮，将该批次或合并组的剩余数量与对应批次带入卖出弹窗手动关联。 */
@@ -621,7 +660,7 @@ onBeforeUnmount(() => {
             {{ watchButtonLabel }}
           </el-button>
           <el-button :size="embedded ? 'small' : 'default'" :disabled="!security" @click="securityTargetVisible = true">个股止盈设置</el-button>
-          <el-button :size="embedded ? 'small' : 'default'" :disabled="!security || !accountId" @click="buyVisible = true">录入买入</el-button>
+          <el-button :size="embedded ? 'small' : 'default'" :disabled="!security || !accountId" @click="openBuyDialog()">录入买入</el-button>
           <el-button :size="embedded ? 'small' : 'default'" type="warning" plain :disabled="!security || !accountId || !hasOpenLots" @click="breakevenVisible = true">回本卖出</el-button>
           <el-button :size="embedded ? 'small' : 'default'" type="danger" :disabled="!security || !accountId || !hasOpenLots" @click="openSellDrawer()">卖出配对</el-button>
         </div>
@@ -760,11 +799,15 @@ onBeforeUnmount(() => {
 
       <SecurityStrategyCard
         v-if="security"
+        ref="strategyCardRef"
         :security-id="security.id"
         :currency="currency"
         :is-fund="isFund"
         :quote="currentQuote"
         :embedded="embedded"
+        :has-open-lots="hasOpenLots"
+        @quick-buy="openBuyFromStrategy"
+        @quick-sell="openSellFromStrategy"
       />
     </template>
 
@@ -786,7 +829,7 @@ onBeforeUnmount(() => {
           <el-select v-if="matchingAccounts.length" v-model="accountId" aria-label="当前账户" size="small" class="m-detail-account">
             <el-option v-for="account in matchingAccounts" :key="account.id" :value="account.id" :label="account.name" />
           </el-select>
-          <el-button size="small" :disabled="!security || !accountId" @click="buyVisible = true">录入买入</el-button>
+          <el-button size="small" :disabled="!security || !accountId" @click="openBuyDialog()">录入买入</el-button>
           <el-button size="small" type="warning" plain :disabled="!security || !accountId || !hasOpenLots" @click="breakevenVisible = true">回本卖出</el-button>
           <el-button size="small" type="danger" :disabled="!security || !accountId || !hasOpenLots" @click="openSellDrawer()">卖出配对</el-button>
           <el-button
@@ -893,16 +936,44 @@ onBeforeUnmount(() => {
 
       <SecurityStrategyCard
         v-if="security"
+        ref="strategyCardRef"
         :security-id="security.id"
         :currency="currency"
         :is-fund="isFund"
         :quote="currentQuote"
         :embedded="embedded"
+        :has-open-lots="hasOpenLots"
+        @quick-buy="openBuyFromStrategy"
+        @quick-sell="openSellFromStrategy"
       />
     </template>
 
-    <BuyTradeDialog v-if="security" v-model="buyVisible" :security-id="security.id" :account-id="accountId" :currency="currency" :is-fund="isFund" @saved="reloadLots(true)" />
-    <SellMatchDrawer v-if="security" v-model="sellVisible" :security-id="security.id" :account-id="accountId" :currency="currency" :is-fund="isFund" :lots="lots" :initial-qty="sellInitialQty" :initial-matches="sellInitialMatches" @saved="reloadLots(true)" />
+    <BuyTradeDialog
+      v-if="security"
+      v-model="buyVisible"
+      :security-id="security.id"
+      :account-id="accountId"
+      :currency="currency"
+      :is-fund="isFund"
+      :initial-price="buyInitialPrice"
+      :initial-qty="buyInitialQty"
+      :initial-strategy-row-id="buyInitialStrategyRowId"
+      @saved="reloadLots(true)"
+    />
+    <SellMatchDrawer
+      v-if="security"
+      v-model="sellVisible"
+      :security-id="security.id"
+      :account-id="accountId"
+      :currency="currency"
+      :is-fund="isFund"
+      :lots="lots"
+      :initial-price="sellInitialPrice"
+      :initial-qty="sellInitialQty"
+      :initial-matches="sellInitialMatches"
+      :initial-strategy-row-id="sellInitialStrategyRowId"
+      @saved="reloadLots(true)"
+    />
     <ProfitTargetDialog v-if="selectedLot" v-model="targetVisible" :lot-id="selectedLot.id" :lot="selectedLot" :is-fund="isFund" @saved="reloadLots(true)" />
     <ProfitSettingDialog v-model="globalTargetVisible" @saved="reloadLots(true)" />
     <ProfitSettingDialog v-if="security" v-model="securityTargetVisible" :security-id="security.id" @saved="reloadLots(true)" />

@@ -12,13 +12,14 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.domain.enums import StrategyRowStatus
 from app.domain.markets import currency_for_market
 from app.domain.time import format_beijing_iso
-from app.models.ledger import Account, Lot, Security, WatchlistItem
+from app.models.ledger import Account, Lot, Security, SecurityStrategyRow, WatchlistItem
 
 from .longbridge_adapter import (
     LongbridgeCredentials,
@@ -230,19 +231,32 @@ class MarketDataHub:
             session.scalars(select(Lot.security_id).where(Lot.status == "OPEN")).all()
         )
         watch_sec_ids = set(session.scalars(select(WatchlistItem.security_id)).all())
+        strategy_sec_ids = set(
+            session.scalars(
+                select(SecurityStrategyRow.security_id).where(
+                    or_(
+                        (SecurityStrategyRow.status == StrategyRowStatus.PENDING.value)
+                        & SecurityStrategyRow.buy_price.is_not(None),
+                        (SecurityStrategyRow.status == StrategyRowStatus.BOUGHT.value)
+                        & SecurityStrategyRow.sell_price.is_not(None),
+                    )
+                )
+            ).all()
+        )
+        monitored_non_holding_ids = watch_sec_ids | strategy_sec_ids
 
         holding_symbols = sorted(
             by_id[sec_id].canonical for sec_id in open_lot_sec_ids if sec_id in by_id
         )
         watch_symbols = sorted(
             by_id[sec_id].canonical
-            for sec_id in watch_sec_ids
+            for sec_id in monitored_non_holding_ids
             if sec_id in by_id and sec_id not in open_lot_sec_ids
         )
         proxy_symbols: list[str] = sorted(
             {
                 proxy_sym
-                for sec_id in (open_lot_sec_ids | watch_sec_ids)
+                for sec_id in (open_lot_sec_ids | monitored_non_holding_ids)
                 if sec_id in by_id and (proxy_sym := by_id[sec_id].proxy_symbol) is not None
             }
         )

@@ -124,8 +124,48 @@ class BuybackAlertDelivery(Base):
     )
 
 
+class StrategyAlertDelivery(Base):
+    """买卖策略档位到价推送成功送达记录，用于按北京时间自然日与目标价指纹幂等去重。"""
+
+    __tablename__ = "strategy_alert_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "strategy_row_id",
+            "alert_side",
+            "target_signature",
+            "trigger_date",
+            "channel_type",
+            name="uq_strategy_alert_deliveries_dedup",
+        ),
+        Index("ix_strategy_alert_deliveries_user_date", "user_id", "trigger_date"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    security_id: Mapped[str] = mapped_column(
+        ForeignKey("securities.id", ondelete="CASCADE"), nullable=False
+    )
+    strategy_row_id: Mapped[str] = mapped_column(
+        ForeignKey("security_strategy_rows.id", ondelete="CASCADE"), nullable=False
+    )
+    alert_side: Mapped[str] = mapped_column(String(16), nullable=False)
+    target_signature: Mapped[str] = mapped_column(String(128), nullable=False)
+    trigger_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    channel_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    triggered_price: Mapped[Decimal] = mapped_column(ExactDecimal(6), nullable=False)
+    target_price: Mapped[Decimal] = mapped_column(ExactDecimal(6), nullable=False)
+    is_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 __all__ = [
     "BuybackAlertDelivery",
     "NotificationChannel",
     "ProfitAlertDelivery",
+    "StrategyAlertDelivery",
 ]

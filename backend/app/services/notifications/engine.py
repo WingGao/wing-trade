@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.domain.enums import TargetStatus, TradeSide, TradeStatus
+from app.domain.enums import StrategyRowStatus, TargetStatus, TradeSide, TradeStatus
 from app.domain.exceptions import NotificationDeliveryError
 from app.domain.markets import currency_for_market
 from app.domain.precision import round_amount, round_price
@@ -26,10 +26,16 @@ from app.models.ledger import (
     ProfitSetting,
     ProfitTarget,
     Security,
+    SecurityStrategyRow,
     Trade,
     WatchlistItem,
 )
-from app.models.notification import BuybackAlertDelivery, NotificationChannel, ProfitAlertDelivery
+from app.models.notification import (
+    BuybackAlertDelivery,
+    NotificationChannel,
+    ProfitAlertDelivery,
+    StrategyAlertDelivery,
+)
 from app.services.accounting import AccountingService
 from app.services.profit_settings import ProfitSettingsService
 from app.services.target import TargetService
@@ -37,8 +43,10 @@ from app.services.target import TargetService
 from .channels import WECOM_CHANNEL_TYPE, PushChannel, WeComWebhookChannel
 from .formatter import (
     BuybackAlertItem,
+    StrategyAlertItem,
     TakeProfitAlertItem,
     build_buyback_markdown_batches,
+    build_strategy_alert_markdown_batches,
     build_take_profit_markdown_batches,
 )
 
@@ -73,6 +81,11 @@ def build_buyback_signature(target_price: Decimal) -> str:
     return f"BUYBACK|{target_price:.6f}"
 
 
+def build_strategy_signature(alert_side: str, target_price: Decimal) -> str:
+    """构造策略档位到价稳定指纹，当方向或目标价修改时允许重新触发提醒。"""
+    return f"STRATEGY|{alert_side.upper()}|{round_price(target_price):.6f}"
+
+
 @dataclass(frozen=True, slots=True)
 class _DispatchJob:
     """单个用户某个启用渠道在本轮需要发送的止盈命中集合。"""
@@ -94,6 +107,16 @@ class _BuybackDispatchJob:
 
 
 @dataclass(frozen=True, slots=True)
+class _StrategyDispatchJob:
+    """单个用户某个启用渠道在本轮需要发送的策略档位到价命中集合。"""
+
+    user_id: str
+    channel_type: str
+    target_url: str
+    items: list[StrategyAlertItem]
+
+
+@dataclass(frozen=True, slots=True)
 class _DeliveredRecord:
     """单笔已确认外部发送成功的止盈提醒记录。"""
 
@@ -107,6 +130,15 @@ class _DeliveredBuybackRecord:
     """单条已确认外部发送成功的买回价提醒记录。"""
 
     item: BuybackAlertItem
+    channel_type: str
+    trigger_date: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DeliveredStrategyRecord:
+    """单条已确认外部发送成功的策略档位到价提醒记录。"""
+
+    item: StrategyAlertItem
     channel_type: str
     trigger_date: str
 
@@ -551,6 +583,159 @@ class ProfitAlertEngine:
             ]
             return trigger_date, jobs
 
+    def _collect_strategy_dispatch_jobs(
+        self,
+        triggerable: Mapping[str, QuoteSnapshot],
+        now: datetime,
+    ) -> tuple[str, list[_StrategyDispatchJob]]:
+        """在短读事务内评估所有启用推送用户的买卖策略档位到价条件并生成去重后的待发任务。"""
+        trigger_date = now.astimezone(BEIJING_TZ).date().isoformat()
+        with self._session_factory() as session:
+            channels = list(
+                session.scalars(
+                    select(NotificationChannel).where(NotificationChannel.enabled.is_(True))
+                ).all()
+            )
+            active_channels: dict[str, list[NotificationChannel]] = {}
+            for ch in channels:
+                if not ch.webhook_url or ch.channel_type not in self._channels:
+                    continue
+                if self._in_failure_cooldown(ch.user_id, ch.channel_type, now):
+                    continue
+                active_channels.setdefault(ch.user_id, []).append(ch)
+            if not active_channels:
+                return trigger_date, []
+
+            enabled_user_ids = set(active_channels.keys())
+            securities_by_symbol = self._quote_hub.quote_service.securities_for_symbols(
+                session, list(triggerable.keys())
+            )
+            if not securities_by_symbol:
+                return trigger_date, []
+            securities_by_id = {sec.id: sec for sec in securities_by_symbol.values()}
+
+            strategy_rows = list(
+                session.scalars(
+                    select(SecurityStrategyRow).where(
+                        SecurityStrategyRow.user_id.in_(enabled_user_ids),
+                        SecurityStrategyRow.security_id.in_(securities_by_id.keys()),
+                        SecurityStrategyRow.status.in_(
+                            (StrategyRowStatus.PENDING.value, StrategyRowStatus.BOUGHT.value)
+                        ),
+                    )
+                ).all()
+            )
+            if not strategy_rows:
+                return trigger_date, []
+
+            delivered_rows = list(
+                session.scalars(
+                    select(StrategyAlertDelivery).where(
+                        StrategyAlertDelivery.user_id.in_(enabled_user_ids),
+                        StrategyAlertDelivery.trigger_date == trigger_date,
+                    )
+                ).all()
+            )
+            delivered_keys = {
+                (
+                    row.user_id,
+                    row.strategy_row_id,
+                    row.alert_side,
+                    row.target_signature,
+                    row.channel_type,
+                )
+                for row in delivered_rows
+            }
+
+            grouped_items: dict[tuple[str, str, str], list[StrategyAlertItem]] = {}
+            sorted_rows = sorted(
+                strategy_rows,
+                key=lambda row: (row.security_id, row.sort_order, row.created_at, row.id),
+            )
+            for row in sorted_rows:
+                security = securities_by_id.get(row.security_id)
+                if security is None:
+                    continue
+                canonical = self._quote_hub.quote_service.security_symbol(security)
+                snapshot = triggerable.get(canonical)
+                if snapshot is None:
+                    continue
+                user_channels = active_channels.get(row.user_id, ())
+                if not user_channels:
+                    continue
+
+                alert_side: str | None = None
+                target_price: Decimal | None = None
+                planned_qty: Decimal | None = None
+                if (
+                    row.status == StrategyRowStatus.PENDING.value
+                    and row.buy_price is not None
+                    and row.buy_price > 0
+                    and snapshot.last_price <= row.buy_price
+                ):
+                    alert_side = "BUY"
+                    target_price = row.buy_price
+                    planned_qty = row.buy_qty
+                elif (
+                    row.status == StrategyRowStatus.BOUGHT.value
+                    and row.sell_price is not None
+                    and row.sell_price > 0
+                    and snapshot.last_price >= row.sell_price
+                ):
+                    alert_side = "SELL"
+                    target_price = row.sell_price
+                    planned_qty = row.sell_qty
+
+                if alert_side is None or target_price is None:
+                    continue
+
+                signature = build_strategy_signature(alert_side, target_price)
+                sec_name = (security.name or "").strip() or security.symbol
+                alert_item = StrategyAlertItem(
+                    user_id=row.user_id,
+                    security_id=security.id,
+                    strategy_row_id=row.id,
+                    alert_side=alert_side,
+                    target_signature=signature,
+                    security_name=sec_name,
+                    canonical_symbol=canonical,
+                    market=security.market.upper(),
+                    currency=currency_for_market(security.market),
+                    last_price=snapshot.last_price,
+                    target_price=target_price,
+                    vs_target_pct=AccountingService.price_diff_pct(
+                        snapshot.last_price, target_price
+                    ),
+                    planned_qty=planned_qty,
+                    note=row.note,
+                    is_estimated=bool(snapshot.is_estimated),
+                )
+                for ch in user_channels:
+                    assert ch.webhook_url is not None
+                    dedup_key = (
+                        row.user_id,
+                        row.id,
+                        alert_side,
+                        signature,
+                        ch.channel_type,
+                    )
+                    if dedup_key in delivered_keys:
+                        continue
+                    bucket_key = (row.user_id, ch.channel_type, ch.webhook_url)
+                    grouped_items.setdefault(bucket_key, []).append(alert_item)
+
+            jobs = [
+                _StrategyDispatchJob(
+                    user_id=user_id,
+                    channel_type=channel_type,
+                    target_url=target_url,
+                    items=items,
+                )
+                for (user_id, channel_type, target_url), items in grouped_items.items()
+                if items
+            ]
+            return trigger_date, jobs
+
     @staticmethod
     def _evaluate_lot_targets(
         *,
@@ -787,13 +972,49 @@ class ProfitAlertEngine:
             session.commit()
         return recorded
 
+    def _record_strategy_deliveries(
+        self,
+        delivered: Sequence[_DeliveredStrategyRecord],
+        now: datetime,
+    ) -> int:
+        """在短写事务中幂等持久化成功送达的策略档位到价提醒记录。"""
+        if not delivered:
+            return 0
+        recorded = 0
+        with self._session_factory() as session:
+            for rec in delivered:
+                item = rec.item
+                try:
+                    with session.begin_nested():
+                        session.add(
+                            StrategyAlertDelivery(
+                                user_id=item.user_id,
+                                security_id=item.security_id,
+                                strategy_row_id=item.strategy_row_id,
+                                alert_side=item.alert_side,
+                                target_signature=item.target_signature,
+                                trigger_date=rec.trigger_date,
+                                channel_type=rec.channel_type,
+                                triggered_price=item.last_price,
+                                target_price=item.target_price,
+                                is_estimated=item.is_estimated,
+                                sent_at=now,
+                            )
+                        )
+                        session.flush()
+                    recorded += 1
+                except IntegrityError:
+                    continue
+            session.commit()
+        return recorded
+
     async def evaluate_and_dispatch(
         self,
         symbols: Sequence[str],
         *,
         now: datetime | None = None,
     ) -> int:
-        """针对指定变更标的执行一次完整的止盈与目标买回价评估、外部推送与去重落库，返回成功推送笔数。"""
+        """针对指定变更标的执行一次完整的止盈、目标买回价与策略到价评估、外部推送与去重落库，返回成功推送笔数。"""
         if not symbols:
             return 0
         current = now or self._now()
@@ -813,7 +1034,10 @@ class ProfitAlertEngine:
         buyback_date, buyback_jobs = await asyncio.to_thread(
             self._collect_buyback_dispatch_jobs, triggerable, current
         )
-        if not jobs and not buyback_jobs:
+        strategy_date, strategy_jobs = await asyncio.to_thread(
+            self._collect_strategy_dispatch_jobs, triggerable, current
+        )
+        if not jobs and not buyback_jobs and not strategy_jobs:
             return 0
 
         delivered_records: list[_DeliveredRecord] = []
@@ -879,4 +1103,45 @@ class ProfitAlertEngine:
             await asyncio.to_thread(
                 self._record_buyback_deliveries, delivered_buyback_records, current
             )
-        return len(delivered_records) + len(delivered_buyback_records)
+
+        delivered_strategy_records: list[_DeliveredStrategyRecord] = []
+        for strategy_job in strategy_jobs:
+            if self._in_failure_cooldown(
+                strategy_job.user_id, strategy_job.channel_type, current
+            ):
+                continue
+            channel = self._channels.get(strategy_job.channel_type)
+            if channel is None:
+                continue
+            strategy_batches = build_strategy_alert_markdown_batches(
+                strategy_job.items, triggered_at=current
+            )
+            job_failed = False
+            for batch_items, message in strategy_batches:
+                ok = await self._send_with_retry(channel, strategy_job.target_url, message)
+                if ok:
+                    for item in batch_items:
+                        delivered_strategy_records.append(
+                            _DeliveredStrategyRecord(
+                                item=item,
+                                channel_type=strategy_job.channel_type,
+                                trigger_date=strategy_date,
+                            )
+                        )
+                else:
+                    job_failed = True
+                    break
+            if job_failed and self._failure_cooldown_seconds > 0:
+                self._failure_cooldown_until[
+                    (strategy_job.user_id, strategy_job.channel_type)
+                ] = current + timedelta(seconds=self._failure_cooldown_seconds)
+
+        if delivered_strategy_records:
+            await asyncio.to_thread(
+                self._record_strategy_deliveries, delivered_strategy_records, current
+            )
+        return (
+            len(delivered_records)
+            + len(delivered_buyback_records)
+            + len(delivered_strategy_records)
+        )

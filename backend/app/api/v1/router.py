@@ -766,6 +766,10 @@ def record_buy(
             session, current_user.id, payload.account_id, payload.strategy_id, payload.security_id
         )
         trade = TradeLedgerService(session, actor=actor).buy(account_id=account, security_id=payload.security_id, strategy_id=strategy, executed_at=payload.executed_at, qty=payload.qty, price=payload.price, fees=fees_from(payload), client_request_id=payload.client_request_id, source=payload.source, external_trade_id=payload.external_trade_id, import_batch_id=payload.import_batch_id, memo=payload.memo, commit=False)
+        if payload.strategy_row_id:
+            StrategyPlanService(session).mark_row_bought(
+                current_user.id, payload.security_id, payload.strategy_row_id
+            )
         finish_write(session, True)
         _notify_quote_hub_scope(session)
         return trade_data(trade)
@@ -927,6 +931,10 @@ def record_sell(
             memo=payload.memo,
             commit=False,
         )
+        if payload.strategy_row_ids:
+            StrategyPlanService(session).mark_rows_completed(
+                current_user.id, payload.security_id, payload.strategy_row_ids
+            )
         finish_write(session, True)
         _notify_quote_hub_scope(session)
         return {**trade_data(trade), "matches": [match_data(match) for match in trade.matches]}
@@ -1695,6 +1703,7 @@ def import_strategy_rows(
             mode=payload.mode,
         )
         finish_write(session, True)
+        _notify_quote_hub_scope(session)
         return [strategy_row_data(row) for row in rows]
     except Exception:
         finish_write(session, False)
@@ -1722,6 +1731,7 @@ def create_strategy_row(
             status=payload.status,
         )
         finish_write(session, True)
+        _notify_quote_hub_scope(session)
         return strategy_row_data(row)
     except Exception:
         finish_write(session, False)
@@ -1750,6 +1760,7 @@ def update_strategy_row(
             updates=updates,
         )
         finish_write(session, True)
+        _notify_quote_hub_scope(session)
         return strategy_row_data(row)
     except Exception:
         finish_write(session, False)
@@ -1768,6 +1779,7 @@ def delete_strategy_row(
     try:
         StrategyPlanService(session).delete_row(current_user.id, security_id, row_id)
         finish_write(session, True)
+        _notify_quote_hub_scope(session)
     except Exception:
         finish_write(session, False)
         raise
@@ -1784,6 +1796,7 @@ def clear_strategy_rows(
     try:
         StrategyPlanService(session).clear_rows(current_user.id, security_id)
         finish_write(session, True)
+        _notify_quote_hub_scope(session)
     except Exception:
         finish_write(session, False)
         raise

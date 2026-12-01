@@ -32,12 +32,19 @@ const props = withDefaults(defineProps<{
   isFund?: boolean
   quote?: Quote | null
   embedded?: boolean
+  hasOpenLots?: boolean
 }>(), {
   currency: 'CNY',
   isFund: false,
   quote: null,
   embedded: false,
+  hasOpenLots: true,
 })
+
+const emit = defineEmits<{
+  'quick-buy': [row: StrategyRow]
+  'quick-sell': [row: StrategyRow]
+}>()
 
 const { isMobile } = useViewport()
 const preferences = usePreferencesStore()
@@ -78,9 +85,9 @@ function isBuyHit(row: StrategyRow): boolean {
   return Number.isFinite(target) && target > 0 && currentPriceNum.value <= target
 }
 
-/** 判断当前实时现价是否已触达该策略档位的卖出价（待执行或已买入状态高亮）。 */
+/** 判断当前实时现价是否已触达该策略档位的卖出价（仅已买入状态高亮）。 */
 function isSellHit(row: StrategyRow): boolean {
-  if (row.status === 'COMPLETED' || currentPriceNum.value === null || !row.sellPrice) return false
+  if (row.status !== 'BOUGHT' || currentPriceNum.value === null || !row.sellPrice) return false
   const target = Number(row.sellPrice)
   return Number.isFinite(target) && target > 0 && currentPriceNum.value >= target
 }
@@ -236,6 +243,10 @@ async function handleClearAll(): Promise<void> {
     ElMessage.error(error instanceof Error ? error.message : '清空失败')
   }
 }
+
+defineExpose({
+  reload: loadRows,
+})
 </script>
 
 <template>
@@ -353,8 +364,27 @@ async function handleClearAll(): Promise<void> {
             <span :class="{ 'is-completed-text': row.status === 'COMPLETED' }">{{ row.note || '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="104" fixed="right">
+        <el-table-column label="操作" width="152" fixed="right">
           <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'PENDING'"
+              link
+              type="success"
+              size="small"
+              @click="emit('quick-buy', row)"
+            >
+              买入
+            </el-button>
+            <el-button
+              v-else-if="row.status === 'BOUGHT'"
+              link
+              type="warning"
+              size="small"
+              :disabled="!hasOpenLots"
+              @click="emit('quick-sell', row)"
+            >
+              卖出
+            </el-button>
             <el-button link type="primary" size="small" @click="openEditDialog(row)">编辑</el-button>
             <el-button link type="danger" size="small" @click="handleDeleteRow(row)">删除</el-button>
           </template>
@@ -413,6 +443,25 @@ async function handleClearAll(): Promise<void> {
               >
                 <el-option v-for="opt in STATUS_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
               </el-select>
+              <el-button
+                v-if="row.status === 'PENDING'"
+                link
+                type="success"
+                size="small"
+                @click="emit('quick-buy', row)"
+              >
+                买入
+              </el-button>
+              <el-button
+                v-else-if="row.status === 'BOUGHT'"
+                link
+                type="warning"
+                size="small"
+                :disabled="!hasOpenLots"
+                @click="emit('quick-sell', row)"
+              >
+                卖出
+              </el-button>
               <el-button link type="primary" size="small" @click="openEditDialog(row)">编辑</el-button>
               <el-button link type="danger" size="small" @click="handleDeleteRow(row)">删</el-button>
             </div>
