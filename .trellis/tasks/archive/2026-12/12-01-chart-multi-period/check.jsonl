@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/market-data-guidelines.md", "reason": "检查后端行情源、缓存与测试隔离"}
+{"file": ".trellis/spec/frontend/portfolio-detail-guidelines.md", "reason": "检查前端详情图表与移动端零溢出"}

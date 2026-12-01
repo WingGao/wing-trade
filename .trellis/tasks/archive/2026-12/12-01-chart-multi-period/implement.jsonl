@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/market-data-guidelines.md", "reason": "后端行情源、缓存与熔断契约"}
+{"file": ".trellis/spec/frontend/portfolio-detail-guidelines.md", "reason": "个股详情图表与轮询/SSE契约"}
