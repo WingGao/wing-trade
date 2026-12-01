@@ -847,3 +847,25 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 36: 个股详情持仓批次下方新增默认收起的分页交易明细
+<!-- trellis-session: v=2 fp=2216ba5e2ca8676e -->
+
+**Date**: 2026-12-01
+**Task**: 个股详情持仓批次下方新增默认收起的分页交易明细
+**Branch**: `master`
+
+### Summary
+
+在个股详情页持仓批次下方新增可折叠交易明细组件 SecurityTradeListCard（默认收起、按需懒加载、每页 10 条分页、双端适配与编辑撤销联动），同步更新前端持仓详情 code-spec 第 13 节并补充 E2E 测试。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5114866` | feat(frontend): 个股详情持仓批次下方新增默认收起的分页交易明细 |
+
+### Status
+
+[OK] **Completed**
