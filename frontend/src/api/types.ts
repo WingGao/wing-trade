@@ -30,7 +30,7 @@ export interface InviteUserRead {
   inviteEmailSent: boolean
 }
 
-export type MatchingMethod = 'FIFO' | 'LIFO' | 'EQUAL' | 'MANUAL'
+export type MatchingMethod = 'FIFO' | 'LIFO' | 'EQUAL' | 'LOWEST_PRICE' | 'MANUAL'
 
 export type DashboardMode = 'cache' | 'auto' | 'manual'
 
@@ -198,6 +198,18 @@ export interface ProfitTarget {
   createdAt?: string
 }
 
+export interface TradeMatchItem {
+  id: string
+  sellTradeId: string
+  lotId: string
+  matchedQty: string
+  allocatedBuyCost: string
+  allocatedSellNet: string
+  realizedPnl: string
+  matchingMethod: MatchingMethod
+  createdAt: string
+}
+
 export interface Trade {
   id: string
   accountId: string
@@ -222,6 +234,7 @@ export interface Trade {
   symbol?: string | null
   name?: string | null
   securityType?: string | null
+  matches?: TradeMatchItem[]
 }
 
 export interface TradeUpdate {
@@ -235,6 +248,7 @@ export interface TradeUpdate {
   otherFee?: string
   memo?: string | null
   reason?: string
+  matches?: Array<{ lotId: string; matchedQty: string }>
 }
 
 export interface TradeUpdateRead {

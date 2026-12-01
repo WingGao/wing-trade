@@ -503,3 +503,131 @@ def test_rebuild_http_splits_cycles_skips_voided_and_preserves_other_account(
     assert {
         trade.id: trade.updated_at for trade in session.scalars(select(Trade))
     } == original_updated
+
+
+def test_rebuild_preserves_valid_manual_matches_and_recomputes_costs(ledger_context) -> None:
+    """重新计算应保留仍合法的卖出配对关系，并按最新价格重算分摊成本与已实现收益。"""
+    session, account, security, strategy = ledger_context
+    low_buy = _buy(ledger_context, day=1, qty="500", price="16.5")
+    high_buy = _buy(ledger_context, day=2, qty="500", price="16.8")
+    low_lot_id = low_buy.lot.id
+    high_lot_id = high_buy.lot.id
+    sell_trade = TradeLedgerService(session).sell(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 3, tzinfo=UTC),
+        qty="100",
+        price="18",
+        matches=[(high_lot_id, "100")],
+    )
+    # 仅修改买入价格（不改数量和时间），原有手动关联依然合法。
+    TradeLedgerService(session).edit_trade(
+        high_buy.id,
+        revision=high_buy.revision,
+        changes={"price": Decimal("17.0")},
+    )
+    session.commit()
+
+    begin_write(session)
+    result = RecalculationService(session).rebuild(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+    )
+    session.commit()
+
+    assert result == {"rebuiltLots": 2, "rebuiltMatches": 1}
+    assert session.get(Lot, low_lot_id).remaining_qty == Decimal("500")
+    assert session.get(Lot, high_lot_id).remaining_qty == Decimal("400")
+    rebuilt_matches = list(
+        session.scalars(select(TradeMatch).where(TradeMatch.sell_trade_id == sell_trade.id))
+    )
+    assert len(rebuilt_matches) == 1
+    assert rebuilt_matches[0].lot_id == high_lot_id
+    assert rebuilt_matches[0].matched_qty == Decimal("100")
+    assert rebuilt_matches[0].matching_method == "MANUAL"
+    assert rebuilt_matches[0].allocated_buy_cost == Decimal("1700.0000")
+    assert rebuilt_matches[0].realized_pnl == Decimal("100.0000")
+
+
+def test_rebuild_clears_invalid_matches_and_falls_back_to_lowest_price(ledger_context) -> None:
+    """原卖出配对因数量不足或总量不符失效时清空，回退按最低优先（同价最近优先）顺次扣满。"""
+    session, account, security, strategy = ledger_context
+    low_old = _buy(ledger_context, day=1, qty="500", price="16.5")
+    high_buy = _buy(ledger_context, day=2, qty="500", price="16.8")
+    low_new = _buy(ledger_context, day=3, qty="200", price="16.5")
+    low_old_id = low_old.lot.id
+    high_id = high_buy.lot.id
+    low_new_id = low_new.lot.id
+
+    # 先手动关联高价批 500 股，然后把卖出量改为 600 股，使旧配对总量失效。
+    sell_trade = TradeLedgerService(session).sell(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 4, tzinfo=UTC),
+        qty="500",
+        price="18",
+        matches=[(high_id, "500")],
+    )
+    TradeLedgerService(session).edit_trade(
+        sell_trade.id,
+        revision=sell_trade.revision,
+        changes={"qty": Decimal("600")},
+    )
+    session.commit()
+
+    begin_write(session)
+    result = RecalculationService(session).rebuild(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+    )
+    session.commit()
+
+    assert result == {"rebuiltLots": 3, "rebuiltMatches": 2}
+    rebuilt_matches = {
+        match.lot_id: (match.matched_qty, match.matching_method)
+        for match in session.scalars(
+            select(TradeMatch).where(TradeMatch.sell_trade_id == sell_trade.id)
+        )
+    }
+    # 同价 16.5 时最近买入优先：先扣满 low_new(200)，再扣 low_old(400)，高价批 16.8 保持 500 未动。
+    assert rebuilt_matches == {
+        low_new_id: (Decimal("200"), "LOWEST_PRICE"),
+        low_old_id: (Decimal("400"), "LOWEST_PRICE"),
+    }
+    assert session.get(Lot, high_id).remaining_qty == Decimal("500")
+
+
+def test_sell_preview_supports_lowest_price_method_via_http(ledger_context) -> None:
+    """HTTP 卖出预览接口支持 LOWEST_PRICE（最低优先）顺次扣满返回。"""
+    session, account, security, _ = ledger_context
+    low_buy = _buy(ledger_context, day=1, qty="500", price="16.5")
+    high_buy = _buy(ledger_context, day=2, qty="500", price="16.8")
+    low_lot_id = low_buy.lot.id
+    high_lot_id = high_buy.lot.id
+    session.commit()
+
+    with _api(session) as client:
+        response = client.post(
+            "/api/v1/trades/sell/preview",
+            json={
+                "accountId": account.id,
+                "securityId": security.id,
+                "executedAt": "2026-11-05T08:00:00+08:00",
+                "qty": "600",
+                "price": "18",
+                "matchingMethod": "LOWEST_PRICE",
+            },
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert [
+            (item["lotId"], item["matchedQty"], item["matchingMethod"])
+            for item in body["matches"]
+        ] == [
+            (low_lot_id, "500.0000", "LOWEST_PRICE"),
+            (high_lot_id, "100.0000", "LOWEST_PRICE"),
+        ]

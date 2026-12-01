@@ -31,7 +31,7 @@ export async function refreshPosition(scope: PositionRefreshScope, lifecycle: Re
   try {
     const label = scope.symbol ? `${scope.market ? `${scope.market}:` : ''}${scope.symbol}` : scope.securityId
     try {
-      await ElMessageBox.confirm(`将清理当前账户下 ${label} 的指定策略批次及配对，并按有效交易流水、最近优先等量规则重新构造。原始交易记录保留，批次止盈将恢复；价格或数量已更改时，请核对显式止盈目标。是否继续？`, '重新计算持仓', { confirmButtonText: '确认重新计算', cancelButtonText: '取消', type: 'warning' })
+      await ElMessageBox.confirm(`将重新计算当前账户下 ${label} 的指定策略批次与盈亏：已有的有效卖出配对将尽量保留，若因编辑或作废导致原配对失效，则清空该笔配对并按最低优先规则重新匹配。原始交易记录保留，批次止盈将恢复；价格或数量已更改时，请核对显式止盈目标。是否继续？`, '重新计算持仓', { confirmButtonText: '确认重新计算', cancelButtonText: '取消', type: 'warning' })
     } catch { return }
     if (!lifecycle.isCurrent()) return
     started = true

@@ -67,6 +67,7 @@ class TradeUpdateRequest(APIModel):
     other_fee: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     memo: str | None = None
     reason: str | None = None
+    matches: list[MatchRequestRead] | None = None
 
     @model_validator(mode="after")
     def reject_null_accounting_fields(self) -> TradeUpdateRequest:

@@ -283,31 +283,31 @@ const sellPct = calcSellVsBuyPercent(row.sellPrice, row.buyPrice)
 best = pickBetterSolution(best, candidate, priorityLossLotIds)
 ```
 
-## 12. 卖出配对手动关联买入批次契约
+## 12. 卖出配对最低优先与手动关联买入批次契约
 
 ### 12.1 适用范围
 
-适用于卖出配对工作台（`SellMatchDrawer.vue`）、手动关联纯逻辑工具（`utils/manualSellMatch.ts`）以及个股详情页持仓批次卖出入口（`LotTable.vue`、`SecurityDetailPanel.vue`）。后端继续复用既有 `POST /api/v1/trades/sell/preview` 与 `POST /api/v1/trades/sell` 的 `matches` 参数，不修改后端代码与 `RecalculationService.rebuild`。
+适用于卖出配对工作台（`SellMatchDrawer.vue`）、手动关联纯逻辑工具（`utils/manualSellMatch.ts`）以及个股详情页持仓批次卖出入口（`LotTable.vue`、`SecurityDetailPanel.vue`）。后端通过 `POST /api/v1/trades/sell/preview` 与 `POST /api/v1/trades/sell` 支持 `LOWEST_PRICE` / `EQUAL` 与显式 `matches`。
 
 ### 12.2 签名
 
-- `ManualSellMatchItem = { lotId: string; matchedQty: string }`、`SellMatchMode = 'EQUAL' | 'MANUAL'`（位于 `frontend/src/utils/manualSellMatch.ts`）。
-- `LotTable.vue`：`sell` 事件升级为发出 `LotSellPayload = { qty: string; matches: ManualSellMatchItem[] }`；单批次行传该批次，同价合并组传组内全部 `OPEN` 子批次。
-- `SellMatchDrawer.vue`：新增可选 prop `initialMatches?: ManualSellMatchItem[]`；有非空 `initialMatches` 打开时自动进入 `MANUAL` 模式并预选对应批次，否则默认进入 `EQUAL` 模式。
+- `ManualSellMatchItem = { lotId: string; matchedQty: string }`、`SellMatchMode = 'LOWEST_PRICE' | 'EQUAL' | 'MANUAL'`（位于 `frontend/src/utils/manualSellMatch.ts`）。
+- `LotTable.vue`：`sell` 事件发出 `LotSellPayload = { qty: string; matches: ManualSellMatchItem[] }`；单批次行传该批次，同价合并组传组内全部 `OPEN` 子批次。
+- `SellMatchDrawer.vue`：可选 prop `initialMatches?: ManualSellMatchItem[]`；有非空 `initialMatches` 打开时自动进入 `MANUAL` 模式并预选对应批次，否则默认进入 `LOWEST_PRICE`（最低优先）模式。
 
 ### 12.3 契约
 
-- **模式切换与防呆**：支持「自动等量配对 / 手动关联批次」切换；将 `mode` 与手动勾选指纹（`serializeManualSelectionsKey`）纳入 `PreviewInput.key`，任意模式切换、批次勾选、单批数量、总卖出量、价格、时间或费用变化均立即失效旧预览并禁用「确认卖出」。
+- **模式切换与防呆**：支持「最低优先 / 自动等量配对 / 手动关联批次」三种模式切换，默认「最低优先」（按买入价从低到高、同价按最近买入优先顺次扣满）；将 `mode` 与手动勾选指纹（`serializeManualSelectionsKey`）纳入 `PreviewInput.key`，任意模式切换、批次勾选、单批数量、总卖出量、价格、时间或费用变化均立即失效旧预览并禁用「确认卖出」。
 - **精确十进制校验**：手动模式合计、差额与总量匹配校验全部使用 `BigInt` 4 位定点数（`QTY_SCALE = 4`），禁止使用 JS `Number` 相加（避免 `0.1 + 0.2 !== 0.3`）；A 股（`allowDecimalQty = false`）限制单批数量为整数，基金/美股支持最多 4 位小数。
-- **快捷交互与自动转手动**：首次勾选批次默认填入该批可用量，输入数量自动勾选；提供单行「填满」、「同步为卖出数量」、「清空选择」；在自动预览结果区提供「转为手动调整」按钮，将自动配对结果直接带入手动模式微调。
-- **重算边界提示**：手动模式明确提示「如后续编辑历史成交并执行『重新计算』，系统仍按默认等量配对重放」。
+- **快捷交互与自动转手动**：首次勾选批次默认填入该批可用量，输入数量自动勾选；提供单行「填满」、「同步为卖出数量」、「清空选择」；在自动预览（`LOWEST_PRICE` 或 `EQUAL`）结果区提供「转为手动调整」按钮，将自动配对结果直接带入手动模式微调。
+- **重算边界提示**：手动模式明确提示「重新计算时将尽量保留已关联批次，若关联失效则按最低优先重新配对」。
 - **移动端适配**：桌面端使用紧凑表格，移动端（`isMobile`）使用 `.m-manual-list` 卡片列表，保持零横向溢出。
 
 ### 12.4 校验与状态矩阵
 
 | 条件 | 界面行为 |
 |---|---|
-| 顶部「卖出配对」入口打开 | 默认 `EQUAL` 模式，清空手动预选 |
+| 顶部「卖出配对」入口打开 | 默认 `LOWEST_PRICE`（最低优先）模式，清空手动预选 |
 | `LotTable` 单批或合并组点击「卖出」 | 自动切至 `MANUAL` 模式并预选对应批次与可用量，同步预填总卖出量 |
 | 手动模式未选批次 / 单批超可用量 / 总量不匹配 | 前端 `ElMessage.warning` 拦截提示，不发无效预览请求 |
 | 所选批次买入时间晚于当前填写卖出时间 | 批次行显示「晚于卖出时间」提示标签，最终校验以服务端为准 |
@@ -387,5 +387,56 @@ function toggleExpanded(): void {
   if (expanded.value && !hasLoadedCurrentScope.value) {
     void loadTrades()
   }
+}
+```
+
+## 14. 编辑卖出流水修改关联买入批次契约
+
+### 14.1 适用范围
+
+适用于个股交易明细卡片（`SecurityTradeListCard.vue`）及全量流水页（`TradesPage.vue`）共用的交易编辑弹窗（`EditTradeDialog.vue`），配合后端 `GET /api/v1/trades` 返回 `matches` 与 `PATCH /api/v1/trades/{id}` 可选提交 `matches`。
+
+### 14.2 签名
+
+- `TradeMatchItem` 与 `Trade.matches?: TradeMatchItem[]`、`TradeUpdate.matches?: Array<{ lotId: string; matchedQty: string }>`（位于 `frontend/src/api/types.ts`）。
+- `EditTradeDialog.vue`：当 `trade.side === 'SELL'` 时调用 `api.lots(trade.securityId, true, trade.accountId, trade.strategyId)` 加载全部买入批次（含 `OPEN` 与 `CLOSED`），并按 `trade.matches` 预选当前关联批次。
+
+### 14.3 契约
+
+- **含已结清批次可选**：历史卖出关联的买入批通常已结清，候选列表必须传 `includeClosed=true` 展示该范围全部买入批，并显示「持有中 / 已结清」状态与「剩余 / 原始」数量。
+- **仅变更时提交 `matches`**：通过规范化后的 `serializeMatchSelections` 签名与打开时的 `initialMatchSignature` 对比；用户未改动关联批次时 `PATCH` 不携带 `matches` 字段，保持既有纯字段更正语义（若仅改卖出数量且未改关联，重算时自动清空旧配对并回退最低优先）。
+- **前端精确校验与防呆**：修改关联批次后提交前使用 `BigInt` 4 位定点数校验至少选 1 批、非未来批次、每批 `<= originalQty`、A 股为整数且总关联量严格等于当前表单卖出数量；提供「同步到成交数量」与「恢复原关联」快捷操作。
+- **与重算联动**：保存后后端持久化新 `TradeMatch`（标记 `MANUAL`）并置 `needsRefresh=true`，前端提示用户执行「重新计算」刷新各买入批次剩余量与收益。
+
+### 14.4 校验与状态矩阵
+
+| 条件 | 界面行为 |
+|---|---|
+| 编辑买入交易 | 不展示关联买入批次区块，`PATCH` 不传 `matches` |
+| 编辑卖出交易且未修改关联批次 | 预显原关联批次，提交时 `PATCH` 不携带 `matches` |
+| 编辑卖出交易并修改关联批次，总量匹配 | `PATCH` 携带 `matches`，保存后标待刷新，重算保留新关联 |
+| 修改关联批次但总量不符 / 选未来批次 / 超原始量 | 弹窗顶部展示错误提示，拦截提交并保留输入 |
+| 移动端编辑卖出交易 | 使用紧凑卡片列表展示买入批次，无横向溢出 |
+
+### 14.5 正常、边界与错误示例
+
+- 正常：卖出 `100` 股原关联 `16.5` 批次，编辑时改选 `16.8` 批次并保存，随后点击「重新计算」，`16.5` 批恢复剩余量、`16.8` 批扣减 `100` 股并按新成本重算收益。
+- 边界：原关联批次已结清（`remainingQty = 0`），编辑弹窗仍展示该批次并允许调减或改关联至其他买入批。
+- 错误：仅拉取 `includeClosed=false` 导致已结清的原关联批次无法显示和编辑；或未修改关联批次也强行传 `matches`，在仅改卖出数量时误拦正常编辑。
+
+### 14.6 必须测试
+
+- 后端集成测试（`backend/tests/integration/test_trade_edit_refresh.py`）覆盖 `GET /trades` 返回 `matches`、等值提交不升版、修改 `matches` 后重算保留并更新余额与收益，以及买入交易/空列表/总量不符/未来批次 422 拦截；前端通过 `vue-tsc --noEmit && vite build` 类型与构建校验。
+
+### 14.7 错误与正确写法
+
+```ts
+// 错误：编辑卖出时只拉取 OPEN 批次，导致已结清的原关联批次消失。
+// await api.lots(trade.securityId, false, trade.accountId, trade.strategyId)
+
+// 正确：传 includeClosed=true 拉取完整历史买入批次，并仅在关联签名变化时提交 matches。
+await api.lots(trade.securityId, true, trade.accountId, trade.strategyId)
+if (trade.side === 'SELL' && matchesModified.value) {
+  payload.matches = validated.matches
 }
 ```

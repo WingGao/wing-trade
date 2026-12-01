@@ -594,3 +594,138 @@ def test_repeated_mark_clear_and_failure_after_clear_are_atomic(
         assert PositionRefreshService.needs_refresh(session, **scope)
         assert audit_count(session) == baseline
         assert session.get(Trade, trade.id).revision == 2
+
+
+def test_edit_sell_trade_matches_persists_and_survives_recalculate(context) -> None:
+    """编辑卖出交易可修改关联买入批次，等值不升版，并在重新计算后按新关联更新持仓与收益。"""
+    session, account, security, strategy = context
+    low_buy = TradeLedgerService(session).buy(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 1, tzinfo=UTC),
+        qty="500",
+        price="16.5",
+    )
+    high_buy = TradeLedgerService(session).buy(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 2, tzinfo=UTC),
+        qty="500",
+        price="16.8",
+    )
+    low_lot_id = low_buy.lot.id
+    high_lot_id = high_buy.lot.id
+    sell_trade = TradeLedgerService(session).sell(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 3, tzinfo=UTC),
+        qty="100",
+        price="18",
+        matches=[(low_lot_id, "100")],
+    )
+    session.commit()
+
+    with client_for(session) as client:
+        listed = client.get(f"/api/v1/trades?accountId={account.id}&securityId={security.id}").json()
+        sell_row = next(row for row in listed if row["id"] == sell_trade.id)
+        assert [(m["lotId"], m["matchedQty"]) for m in sell_row["matches"]] == [
+            (low_lot_id, "100.0000")
+        ]
+
+        # 等值提交不递增 revision 也不标记待刷新
+        noop = client.patch(
+            f"/api/v1/trades/{sell_trade.id}",
+            json={"revision": 1, "matches": [{"lotId": low_lot_id, "matchedQty": "100"}]},
+        )
+        assert noop.status_code == 200
+        assert noop.json()["trade"]["revision"] == 1
+        assert noop.json()["needsRefresh"] is False
+
+        # 修改关联买入批次为高价批
+        edited = client.patch(
+            f"/api/v1/trades/{sell_trade.id}",
+            json={"revision": 1, "matches": [{"lotId": high_lot_id, "matchedQty": "100"}]},
+        )
+        assert edited.status_code == 200
+        edited_body = edited.json()
+        assert edited_body["trade"]["revision"] == 2
+        assert edited_body["needsRefresh"] is True
+        assert [(m["lotId"], m["matchedQty"], m["matchingMethod"]) for m in edited_body["trade"]["matches"]] == [
+            (high_lot_id, "100.0000", "MANUAL")
+        ]
+
+        # 重新计算后应保留新关联，并刷新两批剩余数量与已实现收益
+        rebuilt = client.post(scope_url(context, "recalculate"))
+        assert rebuilt.status_code == 200
+        lots_resp = client.get(
+            f"/api/v1/securities/{security.id}/lots?accountId={account.id}&includeClosed=true"
+        ).json()
+        lots_by_id = {lot["id"]: lot for lot in lots_resp["lots"]}
+        assert lots_by_id[low_lot_id]["remainingQty"] == "500.0000"
+        assert lots_by_id[high_lot_id]["remainingQty"] == "400.0000"
+        assert lots_resp["summary"]["realizedPnl"] == "120.0000"
+
+
+def test_edit_trade_matches_rejects_buy_trade_and_invalid_allocations(context) -> None:
+    """买入交易不可修改关联批次，卖出交易关联批次须满足非空、时间顺序与数量守恒。"""
+    session, account, security, strategy = context
+    buy_old = TradeLedgerService(session).buy(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 1, tzinfo=UTC),
+        qty="100",
+        price="10",
+    )
+    sell_trade = TradeLedgerService(session).sell(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 2, tzinfo=UTC),
+        qty="50",
+        price="12",
+        matches=[(buy_old.lot.id, "50")],
+    )
+    buy_future = TradeLedgerService(session).buy(
+        account_id=account.id,
+        security_id=security.id,
+        strategy_id=strategy.id,
+        executed_at=datetime(2026, 11, 5, tzinfo=UTC),
+        qty="100",
+        price="9",
+    )
+    old_lot_id = buy_old.lot.id
+    future_lot_id = buy_future.lot.id
+    session.commit()
+
+    with client_for(session) as client:
+        # 买入交易不允许传 matches
+        buy_resp = client.patch(
+            f"/api/v1/trades/{buy_old.id}",
+            json={"revision": 1, "matches": [{"lotId": old_lot_id, "matchedQty": "100"}]},
+        )
+        assert buy_resp.status_code == 422
+
+        # 卖出传空 matches
+        empty_resp = client.patch(
+            f"/api/v1/trades/{sell_trade.id}",
+            json={"revision": 1, "matches": []},
+        )
+        assert empty_resp.status_code == 422
+
+        # 总量与卖出数量不等
+        mismatch_resp = client.patch(
+            f"/api/v1/trades/{sell_trade.id}",
+            json={"revision": 1, "matches": [{"lotId": old_lot_id, "matchedQty": "40"}]},
+        )
+        assert mismatch_resp.status_code == 422
+
+        # 关联未来买入批次
+        future_resp = client.patch(
+            f"/api/v1/trades/{sell_trade.id}",
+            json={"revision": 1, "matches": [{"lotId": future_lot_id, "matchedQty": "50"}]},
+        )
+        assert future_resp.status_code == 422

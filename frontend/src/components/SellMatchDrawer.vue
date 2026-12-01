@@ -57,7 +57,7 @@ const currencySymbol = computed(() => (isUS.value ? '$' : '¥'))
 const unitLabel = computed(() => quantityUnit(props.isFund))
 const qtyTarget = computed(() => ({ currency: props.currency, securityType: props.isFund ? 'FUND' : 'STOCK' }))
 const form = reactive({ qty: '', price: '', executedAt: nowBeijingPickerValue(), commission: '', otherFee: '' })
-const matchMode = ref<SellMatchMode>('EQUAL')
+const matchMode = ref<SellMatchMode>('LOWEST_PRICE')
 const manualSelections = ref<Record<string, ManualLotSelection>>({})
 const watchAfterClear = ref(false)
 const watchTargetBuyPrice = ref('')
@@ -290,7 +290,7 @@ function syncAllocatedQtyToForm(): void {
   form.qty = manualSummary.value.allocatedQty
 }
 
-/** 将当前自动等量配对预览结果一键带入手动关联模式以便微调。 */
+/** 将当前自动配对预览结果一键带入手动关联模式以便微调。 */
 function convertPreviewToManual(): void {
   if (!preview.value?.matches.length) return
   manualSelections.value = buildManualSelectionsFromPreview(sellableLots.value, preview.value.matches)
@@ -321,7 +321,7 @@ watch(visible, (open) => {
         ? normalizeQtyString(props.initialQty)
         : (summary.allocatedScaled > 0n ? summary.allocatedQty : '')
     } else {
-      matchMode.value = 'EQUAL'
+      matchMode.value = 'LOWEST_PRICE'
       manualSelections.value = {}
       if (props.initialQty !== undefined) {
         form.qty = normalizeQtyString(props.initialQty)
@@ -386,7 +386,7 @@ async function previewSell() {
     if (input.mode === 'MANUAL' && manualMatches) {
       payload.matches = manualMatches
     } else {
-      payload.matchingMethod = 'EQUAL'
+      payload.matchingMethod = input.mode
     }
     const result = await api.previewSell(payload)
     if (generation !== previewGeneration) return
@@ -455,6 +455,7 @@ async function submit() {
     <div class="mode-bar">
       <span class="mode-label">配对方式</span>
       <el-radio-group v-model="matchMode" size="small">
+        <el-radio-button value="LOWEST_PRICE">最低优先</el-radio-button>
         <el-radio-button value="EQUAL">自动等量配对</el-radio-button>
         <el-radio-button value="MANUAL">手动关联批次</el-radio-button>
       </el-radio-group>
@@ -587,11 +588,18 @@ async function submit() {
 
     <div class="preview-action-row">
       <el-button type="primary" :loading="loading" @click="previewSell">
-        {{ matchMode === 'MANUAL' ? '预览手动关联配对' : '预览最近优先等量配对' }}
+        {{
+          matchMode === 'MANUAL'
+            ? '预览手动关联配对'
+            : matchMode === 'LOWEST_PRICE'
+              ? '预览最低优先配对'
+              : '预览最近优先等量配对'
+        }}
       </el-button>
     </div>
-    <p v-if="matchMode === 'EQUAL'" class="muted mode-hint">优先最近买入批次，跨批次尽量等量扣减；容量不足或余量由服务端分配，差价计入已实现收益。</p>
-    <p v-else class="muted mode-hint">手动指定卖出关联的买入批次及数量；如后续编辑历史成交并执行「重新计算」，系统仍按默认等量配对重放。</p>
+    <p v-if="matchMode === 'LOWEST_PRICE'" class="muted mode-hint">按买入价从低到高优先（同价按最近买入优先）顺次扣满，差价计入已实现收益。</p>
+    <p v-else-if="matchMode === 'EQUAL'" class="muted mode-hint">优先最近买入批次，跨批次尽量等量扣减；容量不足或余量由服务端分配，差价计入已实现收益。</p>
+    <p v-else class="muted mode-hint">手动指定卖出关联的买入批次及数量；重新计算时将尽量保留已关联批次，若关联失效则按最低优先重新配对。</p>
     <el-divider />
     <div v-if="preview" class="preview">
       <div :class="['preview-summary', { 'm-preview-summary': isMobile }]">
@@ -599,7 +607,7 @@ async function submit() {
         <div><span class="preview-label">已实现收益</span><strong :class="['num', trendClass(preview.realizedPnl)]">{{ formatMoney(preview.realizedPnl, previewCurrency) }}</strong></div>
         <div><span class="preview-label">预览成交量</span><strong class="num">{{ formatQuantity(preview.qty, isFund) }}</strong></div>
       </div>
-      <div v-if="matchMode === 'EQUAL' && preview.matches.length" class="convert-manual-bar">
+      <div v-if="matchMode !== 'MANUAL' && preview.matches.length" class="convert-manual-bar">
         <span class="match-secondary">想微调本次配对的批次或数量？</span>
         <el-button link type="primary" size="small" @click="convertPreviewToManual">转为手动调整</el-button>
       </div>

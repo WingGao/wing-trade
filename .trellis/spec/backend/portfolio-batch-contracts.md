@@ -6,6 +6,7 @@
 
 ## 2. 签名
 
+- `MatchingService.auto_preview(..., method=MatchingMethod.LOWEST_PRICE)`：按买入价从低到高优先（同价按最近买入优先）顺次扣满。
 - `MatchingService.auto_preview(..., method=MatchingMethod.EQUAL)`：最近优先最小覆盖集合内按容量等量分配。
 - `RecalculationService(session, actor=None).rebuild(account_id, security_id, strategy_id)`：调用方拥有单一写事务。
 - `ProfitSettingsService.effective_target(session, lot)`：只读解析批次、个股、全局优先级。
@@ -23,8 +24,9 @@
 - lots 响应的 `summary` 含 `remainingQty`、`remainingCost`、`realizedPnl`、`unrealizedPnl`，均为十进制字符串；仅 `unrealizedPnl` 可为 null。数量与成本只合计 `status=OPEN` 且 `remainingQty>0` 的批次，已实现收益统计同范围全部有效卖出匹配，总浮盈使用同一证券缓存价统一计算。`includeClosed` 只控制 `lots` 与 `closedTradeDetails`，不能改变 `summary`；无行情或无剩余批次时 `unrealizedPnl=null`，不能返回零兜底。
 - lots 响应有 `currency` 与 `quote`，顶层 `realizedPnl` 保持兼容，并与 `summary.realizedPnl` 同口径。Dashboard 的 `summary.marketValue` 与当前估值同源，缺价时为空，空仓为零。
 - 开启 `includeClosed` 时 lots 响应的 `closedTradeDetails` 返回同一账户/证券/策略内全部有效已结清批次的原始买入及每笔有效卖出配对，关闭时为空数组。每行含 `lotId`、`tradeId`、`side`、`executedAt`、`qty`、`originalTradeQty`、`price`、`cashAmount`、`realizedPnl`；时间UTC、时间倒序，数值十进制字符串。买入现金额是含费原始成本，买入收益为空；卖出数量是本批匹配量、现金额是本批分摊净回款、收益是该匹配已实现收益，`originalTradeQty` 只辅助注明原整笔量。不能把整笔卖出重复归到每个批次，也不能用含费单位成本反推原成交价。读取不写库，作废交易不作为有效成交返回。
-- EQUAL：先按最近买入选最小覆盖集合，再按整数尽量均分；容量不足的先扣完，其余继续平分，余股按最近优先。旧小数持仓保留0.0001精度守恒，FIFO/LIFO/MANUAL兼容。
-- 重建只清理指定账户/证券/策略的派生匹配、批次与周期，按有效原交易重放当前 EQUAL；不生成新 Trade、不删审计。保留旧 lot ID 及明确目标，周期锚定事实产生稳定 ID，失败整笔回滚。
+- LOWEST_PRICE（最低优先）：按原始买入成交价（缺失回退单位成本）从低到高排序，同价按最近买入时间/创建时间/编号降序，顺次扣满；作为卖出抽屉默认配对方式及重算失效回退规则。
+- EQUAL：先按最近买入选最小覆盖集合，再按整数尽量均分；容量不足的先扣完，其余继续平分，余股按最近优先。旧小数持仓保留0.0001精度守恒，FIFO/LIFO/LOWEST_PRICE/MANUAL兼容。
+- 重建只清理指定账户/证券/策略的派生匹配、批次与周期，不生成新 Trade、不删审计。重放每笔有效卖出时，优先校验并保留原有 `TradeMatch` 关联（含 `MANUAL`、`EQUAL`、`LOWEST_PRICE`、`FIFO`、`LIFO`）并按最新价格/费用重算分摊成本与收益；若原关联因数量、时间、作废或跨周期而无法匹配，则清空该笔旧配对并回退按 `LOWEST_PRICE` 重新配对。保留旧 lot ID 及明确目标，周期锚定事实产生稳定 ID，失败整笔回滚。
 - 查名每次显式请求访问外部服务，返回候选及可选本地 ID；不隐式落库。外部失败保留本地结果并返回 error。
 - 日内序列只接受真实当日数据；美股上游分钟时间为北京时间，交易日按纽约判断。日内价写共享 QuoteCache，后续 lots 使用同价估值。失败保留同日缓存并标 stale；成功与失败都限频，缓存有界。
 
@@ -92,7 +94,7 @@ result = RecalculationService(session).rebuild(
 
 ### 8.3 请求、响应与事务契约
 
-- `revision` 必填；仅允许变更 `executedAt`、`qty`、`price`、`commission`、`stampDuty`、`transferFee`、`otherFee`、`memo`，另可带审计 `reason`。
+- `revision` 必填；仅允许变更 `executedAt`、`qty`、`price`、`commission`、`stampDuty`、`transferFee`、`otherFee`、`memo`，另可带审计 `reason`；卖出交易还可选传 `matches`（`[{lotId, matchedQty}]`）修改关联买入批次（需同范围有效买入批、买入时间 ≤ 卖出时间、每批 ≤ 原始买入量且总量等于卖出量，保存后置待刷新并在重算时保留新关联）。
 - 未提供字段保留原值；`memo:null` 清空备注，非空账务字段不接受显式 null。账户、证券、策略、方向、来源、幂等键及合计均不可写。
 - 数量、价格、费用保持既有 Decimal 规整和有限值校验；时间按 UTC 比较，不能用展示精度或浮点重算事实。
 - 标准化后等值提交不追加版本/审计、不改变既有标记；实际修改递增版本并保存前后值审计，与置标记同事务提交或同退。
@@ -111,6 +113,7 @@ result = RecalculationService(session).rebuild(
 | 过期 revision | `TRADE_REVISION_CONFLICT` 409，不能覆盖已有事实 |
 | 归属/来源/派生字段、非法数值/时间/null | `VALIDATION_ERROR` 422，整个编辑回滚 |
 | 保存时状态或审计失败 | 交易、审计、标记同时回滚 |
+| 买入交易传 `matches` 或卖出 `matches` 为空/重复/未来批/超原始量/总量不等 | `VALIDATION_ERROR` / 领域校验 422，交易与配对不变 |
 | 编辑后历史无前序买入或超卖 | 允许保存合法单笔事实；显式重算失败，旧派生结果和待刷新标记保留 |
 | 其他账户/证券/策略重算 | 不改变本范围标记 |
 

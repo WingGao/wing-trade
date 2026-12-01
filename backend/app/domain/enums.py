@@ -50,6 +50,7 @@ class MatchingMethod(_ValueEnum):
     FIFO = "FIFO"
     LIFO = "LIFO"
     EQUAL = "EQUAL"
+    LOWEST_PRICE = "LOWEST_PRICE"
     MANUAL = "MANUAL"
 
 

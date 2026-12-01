@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.domain.enums import MatchingMethod
-from app.domain.exceptions import InsufficientLotQtyError
+from app.domain.exceptions import (
+    FutureLotError,
+    InsufficientLotQtyError,
+    InvalidQuantityError,
+    LotOwnershipError,
+    MatchQuantityMismatchError,
+)
+from app.domain.models import MatchRequest
 from app.domain.precision import round_amount, round_price, round_qty
 from app.models.ledger import Cycle, Lot, ProfitTarget, Trade, TradeMatch
 from app.services.ledger import TradeLedgerService
@@ -35,8 +43,20 @@ class RecalculationService:
         self.session = session
         self.audit = TradeLedgerService(session, actor=actor)
 
+    @staticmethod
+    def _resolve_preserved_method(saved_matches: list[tuple[str, Decimal, str]]) -> MatchingMethod:
+        """从保留下来的旧配对明细中解析匹配方式，非法或混用时回退 MANUAL。"""
+        methods = {item[2] for item in saved_matches}
+        if len(methods) == 1:
+            raw = next(iter(methods))
+            try:
+                return MatchingMethod(raw)
+            except ValueError:
+                return MatchingMethod.MANUAL
+        return MatchingMethod.MANUAL
+
     def rebuild(self, *, account_id: str, security_id: str, strategy_id: str) -> dict[str, int]:
-        """重建给定范围并原子清除待刷新标记，保留交易事实与显式批次设置。"""
+        """重建给定范围并原子清除待刷新标记，保留有效配对、交易事实与显式批次设置。"""
         session = self.session
         scope = (account_id, security_id, strategy_id)
         trades = list(
@@ -76,6 +96,21 @@ class RecalculationService:
         ]
         old_lot_ids = list(before_lots)
         trade_ids = [trade.id for trade in trades]
+        old_matches_by_sell: dict[str, list[tuple[str, Decimal, str]]] = {}
+        if old_lot_ids or trade_ids:
+            old_matches = list(
+                session.scalars(
+                    select(TradeMatch)
+                    .where(
+                        TradeMatch.lot_id.in_(old_lot_ids) | TradeMatch.sell_trade_id.in_(trade_ids)
+                    )
+                    .order_by(TradeMatch.created_at.asc(), TradeMatch.id.asc())
+                )
+            )
+            for match in old_matches:
+                old_matches_by_sell.setdefault(match.sell_trade_id, []).append(
+                    (match.lot_id, round_qty(match.matched_qty), match.matching_method)
+                )
         # 删除顺序遵循 lot 的 RESTRICT 外键；所有操作仍处于同一写事务。
         session.execute(
             delete(TradeMatch).where(
@@ -138,6 +173,7 @@ class RecalculationService:
                 lot = Lot(
                     id=old[0] if old else _derived_id(f"lot:{trade.id}"),
                     buy_trade_id=trade.id,
+                    buy_trade=trade,
                     account_id=account_id,
                     security_id=security_id,
                     strategy_id=strategy_id,
@@ -158,21 +194,52 @@ class RecalculationService:
                 if current is None:
                     raise InsufficientLotQtyError("交易顺序中的卖出没有可用买入，重建已回滚")
                 candidates = [lot for lot in rebuilt if lot.cycle_id == current.id]
-                requests = MatchingService.auto_preview(
-                    candidates,
-                    trade.qty,
-                    method=MatchingMethod.EQUAL,
-                    sell_executed_at=trade.executed_at,
-                    account_id=account_id,
-                    security_id=security_id,
-                    strategy_id=strategy_id,
-                )
+                candidates_by_id = {lot.id: lot for lot in candidates}
+                saved_matches = old_matches_by_sell.get(trade.id)
+                requests: list[MatchRequest] | None = None
+                method = MatchingMethod.LOWEST_PRICE
+                if saved_matches:
+                    candidate_requests = [
+                        MatchRequest(lot_id, matched_qty)
+                        for lot_id, matched_qty, _ in saved_matches
+                    ]
+                    try:
+                        requests = MatchingService.validate_manual_matches(
+                            candidates_by_id,
+                            candidate_requests,
+                            sell_qty=trade.qty,
+                            account_id=account_id,
+                            security_id=security_id,
+                            strategy_id=strategy_id,
+                            sell_executed_at=trade.executed_at,
+                        )
+                        method = self._resolve_preserved_method(saved_matches)
+                    except (
+                        FutureLotError,
+                        InsufficientLotQtyError,
+                        InvalidQuantityError,
+                        LotOwnershipError,
+                        MatchQuantityMismatchError,
+                    ):
+                        # 原关联与当前有效交易冲突（数量、时间、批次或周期不匹配）时清空，回退最低优先重算。
+                        requests = None
+                if requests is None:
+                    method = MatchingMethod.LOWEST_PRICE
+                    requests = MatchingService.auto_preview(
+                        candidates,
+                        trade.qty,
+                        method=method,
+                        sell_executed_at=trade.executed_at,
+                        account_id=account_id,
+                        security_id=security_id,
+                        strategy_id=strategy_id,
+                    )
                 allocations = MatchingService.allocate(
-                    {lot.id: lot for lot in candidates},
+                    candidates_by_id,
                     requests,
                     sell_qty=trade.qty,
                     sell_cash_in=round_amount(trade.gross_amount - trade.fees_total),
-                    method=MatchingMethod.EQUAL,
+                    method=method,
                     sell_executed_at=trade.executed_at,
                     account_id=account_id,
                     security_id=security_id,
@@ -188,7 +255,7 @@ class RecalculationService:
                             allocated_buy_cost=allocation.allocated_buy_cost,
                             allocated_sell_net=allocation.allocated_sell_net,
                             realized_pnl=allocation.realized_pnl,
-                            matching_method=MatchingMethod.EQUAL.value,
+                            matching_method=allocation.method.value,
                             created_at=trade.created_at,
                         )
                     )
@@ -212,7 +279,7 @@ class RecalculationService:
                 "LOT_RECALCULATED",
                 before=before_lots.get(lot.id),
                 after=self.audit._lot_snapshot(lot),
-                reason="从有效交易按等量策略重建",
+                reason="从有效交易重建（保留有效配对，失效按最低优先重算）",
             )
         for lot_id in set(before_lots) - restored_ids:
             self.audit._audit(

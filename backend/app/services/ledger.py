@@ -5,12 +5,17 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.domain.enums import MatchingMethod, TradeSide, TradeSource, TradeStatus
 from app.domain.exceptions import (
+    FutureLotError,
+    InsufficientLotQtyError,
+    InvalidQuantityError,
     LotHasActiveMatchesError,
+    LotOwnershipError,
+    MatchQuantityMismatchError,
     TradeNotEditableError,
     TradeNotFoundError,
     TradeRevisionConflictError,
@@ -239,6 +244,7 @@ class TradeLedgerService:
         lots = list(
             self.session.scalars(
                 select(Lot)
+                .options(selectinload(Lot.buy_trade))
                 .where(
                     Lot.cycle_id == cycle.id,
                     Lot.status == "OPEN",
@@ -356,16 +362,82 @@ class TradeLedgerService:
             "fees_total": trade.fees_total,
         }
 
+    @staticmethod
+    def _matches_snapshot(matches: Iterable[tuple[str, Decimal]]) -> list[dict[str, str]]:
+        """将卖出关联批次明细规范化为按 lot_id 排序的可比较快照。"""
+        return [
+            {"lot_id": lot_id, "matched_qty": str(round_qty(qty))}
+            for lot_id, qty in sorted(matches, key=lambda item: item[0])
+        ]
+
+    def _validate_edit_matches(
+        self,
+        trade: Trade,
+        requests: Iterable[MatchRequest | dict[str, object] | tuple[str, object]],
+        *,
+        sell_qty: Decimal,
+        sell_executed_at: datetime,
+    ) -> tuple[list[MatchRequest], dict[str, Lot]]:
+        """校验编辑卖出交易时提交的关联买入批次，确保归属、状态、时间和数量合法。"""
+        normalized = MatchingService.normalize_requests(requests)
+        if not normalized:
+            raise ValidationError("关联买入批次不能为空")
+        seen: set[str] = set()
+        total = Decimal("0")
+        lot_ids: list[str] = []
+        for req in normalized:
+            if req.lot_id in seen:
+                raise MatchQuantityMismatchError("同一买入批次不能重复关联")
+            seen.add(req.lot_id)
+            if req.matched_qty <= 0:
+                raise InvalidQuantityError("关联数量必须大于 0")
+            lot_ids.append(req.lot_id)
+            total = round_qty(total + req.matched_qty)
+        if total != round_qty(sell_qty):
+            raise MatchQuantityMismatchError(
+                "关联买入批次总数量必须等于卖出数量",
+                details={"matched": str(total), "sell": str(round_qty(sell_qty))},
+            )
+        lots = list(
+            self.session.scalars(
+                select(Lot)
+                .options(selectinload(Lot.buy_trade))
+                .where(Lot.id.in_(lot_ids))
+            )
+        )
+        lots_by_id = {lot.id: lot for lot in lots}
+        for req in normalized:
+            lot = lots_by_id.get(req.lot_id)
+            if lot is None:
+                raise InsufficientLotQtyError(f"买入批次 {req.lot_id} 不存在")
+            if (
+                lot.account_id != trade.account_id
+                or lot.security_id != trade.security_id
+                or lot.strategy_id != trade.strategy_id
+            ):
+                raise LotOwnershipError("关联的买入批次不属于当前账户、标的或策略")
+            if lot.buy_trade is None or lot.buy_trade.status != TradeStatus.ACTIVE.value:
+                raise ValidationError("不能关联已撤销的买入批次")
+            if assume_utc(lot.executed_at) > sell_executed_at:
+                raise FutureLotError("不能关联晚于卖出时间的买入批次")
+            if req.matched_qty > round_qty(lot.original_qty):
+                raise InsufficientLotQtyError(
+                    "关联数量不能超过买入批次原始数量",
+                    details={"lot_id": lot.id, "original_qty": str(lot.original_qty)},
+                )
+        return normalized, lots_by_id
+
     def edit_trade(
         self,
         trade_id: str,
         *,
         revision: int,
         changes: Mapping[str, object],
+        matches: Iterable[MatchRequest | dict[str, object] | tuple[str, object]] | None = None,
         reason: str | None = None,
         commit: bool = True,
     ) -> Trade:
-        """原子更正原交易及待刷新状态，保留 ID 和旧派生结果直至主动重算。"""
+        """原子更正原交易、卖出关联批次及待刷新状态，保留 ID 直至主动重算。"""
         trade = self.session.get(Trade, trade_id)
         if trade is None:
             raise TradeNotFoundError(f"trade {trade_id} was not found")
@@ -375,6 +447,8 @@ class TradeLedgerService:
             raise TradeRevisionConflictError(
                 "交易已被修改，请重新加载后编辑", details={"revision": trade.revision}
             )
+        if matches is not None and trade.side != TradeSide.SELL.value:
+            raise ValidationError("只有卖出交易可以修改关联买入批次")
         editable = {
             "executed_at", "qty", "price", "commission", "stamp_duty",
             "transfer_fee", "other_fee", "memo",
@@ -402,6 +476,24 @@ class TradeLedgerService:
         calculation = calculate(
             changes.get("qty", trade.qty), changes.get("price", trade.price), fees
         )
+        validated_matches: list[MatchRequest] | None = None
+        matched_lots_by_id: dict[str, Lot] = {}
+        matches_changed = False
+        before_matches = self._matches_snapshot(
+            (item.lot_id, item.matched_qty) for item in trade.matches
+        )
+        after_matches = before_matches
+        if matches is not None:
+            validated_matches, matched_lots_by_id = self._validate_edit_matches(
+                trade,
+                matches,
+                sell_qty=calculation.qty,
+                sell_executed_at=executed_at,
+            )
+            after_matches = self._matches_snapshot(
+                (req.lot_id, req.matched_qty) for req in validated_matches
+            )
+            matches_changed = after_matches != before_matches
         before = self._trade_edit_snapshot(trade)
         after: dict[str, object] = {
             "executed_at": executed_at.isoformat(),
@@ -415,7 +507,7 @@ class TradeLedgerService:
             "gross_amount": calculation.gross,
             "fees_total": fees.total,
         }
-        if before == after:
+        if before == after and not matches_changed:
             return trade
         original_revision = trade.revision
         trade.executed_at = executed_at
@@ -429,10 +521,53 @@ class TradeLedgerService:
         trade.fees_total = fees.total
         trade.memo = memo
         trade.revision += 1
+        if matches_changed and validated_matches is not None:
+            # 替换该笔卖出的关联批次明细，待重算时保留新关联并统一刷新所有批次余额。
+            self.session.execute(
+                delete(TradeMatch).where(TradeMatch.sell_trade_id == trade.id),
+                execution_options={"synchronize_session": "fetch"},
+            )
+            self.session.flush()
+            allocated_net = Decimal("0.0000")
+            for index, req in enumerate(validated_matches):
+                lot = matched_lots_by_id[req.lot_id]
+                buy_cost = AccountingService.allocate_buy_cost(
+                    round_qty(lot.original_qty),
+                    round_amount(lot.original_cost),
+                    round_qty(lot.original_qty),
+                    req.matched_qty,
+                    round_amount(lot.original_cost),
+                )
+                if index == len(validated_matches) - 1:
+                    sell_net = round_amount(calculation.cash_in - allocated_net)
+                else:
+                    sell_net = AccountingService.allocate_sell_net(
+                        calculation.cash_in, calculation.qty, req.matched_qty
+                    )
+                allocated_net = round_amount(allocated_net + sell_net)
+                self.session.add(
+                    TradeMatch(
+                        sell_trade_id=trade.id,
+                        lot_id=req.lot_id,
+                        matched_qty=req.matched_qty,
+                        allocated_buy_cost=buy_cost,
+                        allocated_sell_net=sell_net,
+                        realized_pnl=round_amount(sell_net - buy_cost),
+                        matching_method=MatchingMethod.MANUAL.value,
+                    )
+                )
+            self.session.flush()
+            self.session.expire(trade, ["matches"])
+        audit_before: dict[str, object] = {**before, "revision": original_revision}
+        audit_after: dict[str, object] = {**after, "revision": trade.revision}
+        if matches_changed:
+            audit_before["matches"] = before_matches
+            audit_after["matches"] = after_matches
         self._audit(
             "TRADE", trade.id, "TRADE_UPDATED",
-            before={**before, "revision": original_revision},
-            after={**after, "revision": trade.revision}, reason=reason,
+            before=audit_before,
+            after=audit_after,
+            reason=reason,
         )
         PositionRefreshService.mark(
             self.session, account_id=trade.account_id,

@@ -14,7 +14,7 @@ from app.domain.exceptions import (
     ValidationError,
 )
 from app.domain.models import MatchAllocation, MatchRequest
-from app.domain.precision import round_amount, round_qty
+from app.domain.precision import ensure_decimal, round_amount, round_qty
 from app.services.accounting import AccountingService
 
 
@@ -41,6 +41,22 @@ def _lot_sort_key(lot: object) -> tuple[datetime, datetime, str]:
         _as_utc(created_at) if isinstance(created_at, datetime) else missing_time,
         str(_value(lot, "id", "")),
     )
+
+
+def _lot_price_key(lot: object) -> Decimal:
+    """提取买入批次用于最低优先排序的价格（优先原始成交价，缺失时回退单位成本）。"""
+    purchase_price = _value(lot, "purchase_price")
+    if purchase_price is not None:
+        return ensure_decimal(purchase_price)
+    buy_trade = _value(lot, "buy_trade")
+    if buy_trade is not None:
+        trade_price = _value(buy_trade, "price")
+        if trade_price is not None:
+            return ensure_decimal(trade_price)
+    unit_cost = _value(lot, "unit_cost")
+    if unit_cost is not None:
+        return ensure_decimal(unit_cost)
+    return Decimal("0")
 
 
 class MatchingService:
@@ -98,9 +114,14 @@ class MatchingService:
         try:
             matching_method = MatchingMethod(method)
         except ValueError as exc:
-            raise ValidationError("matching method must be FIFO, LIFO or EQUAL") from exc
-        if matching_method not in {MatchingMethod.FIFO, MatchingMethod.LIFO, MatchingMethod.EQUAL}:
-            raise ValidationError("automatic matching requires FIFO, LIFO or EQUAL")
+            raise ValidationError("matching method must be FIFO, LIFO, EQUAL or LOWEST_PRICE") from exc
+        if matching_method not in {
+            MatchingMethod.FIFO,
+            MatchingMethod.LIFO,
+            MatchingMethod.EQUAL,
+            MatchingMethod.LOWEST_PRICE,
+        }:
+            raise ValidationError("automatic matching requires FIFO, LIFO, EQUAL or LOWEST_PRICE")
         eligible = cls._eligible_lots(
             lots,
             sell_executed_at=sell_executed_at,
@@ -108,11 +129,16 @@ class MatchingService:
             security_id=security_id,
             strategy_id=strategy_id,
         )
-        ordered = sorted(
-            eligible,
-            key=_lot_sort_key,
-            reverse=matching_method in {MatchingMethod.LIFO, MatchingMethod.EQUAL},
-        )
+        if matching_method == MatchingMethod.LOWEST_PRICE:
+            # 价格从低到高优先，同价按最近买入优先（稳定排序先按时间降序再按价格升序）。
+            ordered = sorted(eligible, key=_lot_sort_key, reverse=True)
+            ordered = sorted(ordered, key=_lot_price_key)
+        else:
+            ordered = sorted(
+                eligible,
+                key=_lot_sort_key,
+                reverse=matching_method in {MatchingMethod.LIFO, MatchingMethod.EQUAL},
+            )
         if matching_method == MatchingMethod.EQUAL:
             return cls._equal_requests(ordered, quantity)
         result: list[MatchRequest] = []
@@ -201,6 +227,22 @@ class MatchingService:
             lots,
             sell_qty,
             method=MatchingMethod.LIFO,
+            sell_executed_at=sell_executed_at,
+        )
+
+    @classmethod
+    def lowest_price_preview(
+        cls,
+        lots: Sequence[object],
+        sell_qty: object,
+        *,
+        sell_executed_at: datetime | None = None,
+    ) -> list[MatchRequest]:
+        """按买入价从低到高优先、同价按最近买入优先顺次扣满生成配对请求。"""
+        return cls.auto_preview(
+            lots,
+            sell_qty,
+            method=MatchingMethod.LOWEST_PRICE,
             sell_executed_at=sell_executed_at,
         )
 

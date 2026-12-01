@@ -15,6 +15,7 @@ def _lot(
     *,
     qty: str,
     executed_at: datetime,
+    price: str = "10",
     created_at: datetime | None = None,
     status: str = "OPEN",
     account_id: str = "account",
@@ -23,15 +24,18 @@ def _lot(
 ) -> SimpleNamespace:
     """构造自动配对测试所需的最小批次对象。"""
     remaining = Decimal(qty)
+    unit_price = Decimal(price)
     return SimpleNamespace(
         id=identifier,
         account_id=account_id,
         security_id=security_id,
         strategy_id=strategy_id,
         original_qty=remaining,
-        original_cost=remaining * Decimal("10"),
+        original_cost=remaining * unit_price,
         remaining_qty=remaining,
-        remaining_cost=remaining * Decimal("10"),
+        remaining_cost=remaining * unit_price,
+        unit_cost=unit_price,
+        purchase_price=unit_price,
         executed_at=executed_at,
         created_at=created_at or executed_at,
         status=status,
@@ -173,5 +177,42 @@ def test_equal_preview_rejects_insufficient_and_future_lots() -> None:
             lots,
             "3",
             method="EQUAL",
+            sell_executed_at=datetime(2026, 11, 2, tzinfo=UTC),
+        )
+
+
+def test_lowest_price_preview_prioritizes_low_price_then_newest_and_fills_sequentially() -> None:
+    """最低优先应按买入价从低到高、同价按最近买入优先顺次扣满。"""
+    high = _lot("high", qty="500", price="16.8", executed_at=datetime(2026, 11, 1, tzinfo=UTC))
+    low_old = _lot("low-old", qty="500", price="16.5", executed_at=datetime(2026, 11, 2, tzinfo=UTC))
+    low_new = _lot("low-new", qty="200", price="16.5", executed_at=datetime(2026, 11, 3, tzinfo=UTC))
+
+    # 16.5x500 + 16.8x500 卖 600 -> 16.5x500, 16.8x100
+    simple = MatchingService.auto_preview([high, low_old], "600", method="LOWEST_PRICE")
+    assert [(item.lot_id, item.matched_qty) for item in simple] == [
+        ("low-old", Decimal("500")),
+        ("high", Decimal("100")),
+    ]
+
+    # 同价 16.5 时最近买入优先：先扣 low-new(200)，再扣 low-old(500)，最后扣 high(100)
+    with_tie = MatchingService.auto_preview([high, low_old, low_new], "800", method="LOWEST_PRICE")
+    assert [(item.lot_id, item.matched_qty) for item in with_tie] == [
+        ("low-new", Decimal("200")),
+        ("low-old", Decimal("500")),
+        ("high", Decimal("100")),
+    ]
+
+
+def test_lowest_price_preview_rejects_insufficient_and_future_lots() -> None:
+    """最低优先策略仍必须执行原有时间过滤和缺量校验。"""
+    lots = [
+        _lot("old", qty="200", price="16.8", executed_at=datetime(2026, 11, 1, tzinfo=UTC)),
+        _lot("future-low", qty="500", price="16.0", executed_at=datetime(2026, 11, 3, tzinfo=UTC)),
+    ]
+    with pytest.raises(InsufficientLotQtyError):
+        MatchingService.auto_preview(
+            lots,
+            "300",
+            method="LOWEST_PRICE",
             sell_executed_at=datetime(2026, 11, 2, tzinfo=UTC),
         )

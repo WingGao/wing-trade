@@ -278,6 +278,7 @@ def trade_data(trade: Trade) -> dict[str, Any]:
         "clientRequestId": trade.client_request_id,
         "revision": trade.revision,
         "createdAt": _dt(trade.created_at),
+        "matches": [match_data(match) for match in trade.matches] if trade.side == TradeSide.SELL.value else [],
     }
 
 
@@ -734,8 +735,10 @@ def list_trades(
     session: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """按成交时间倒序返回当前用户流水，证券名称与代码随交易一并返回。"""
-    stmt = select(Trade).order_by(
-        Trade.executed_at.desc(), Trade.created_at.desc(), Trade.id.desc()
+    stmt = (
+        select(Trade)
+        .options(selectinload(Trade.matches))
+        .order_by(Trade.executed_at.desc(), Trade.created_at.desc(), Trade.id.desc())
     )
     if account_id:
         resolved = resolve_account(session, account_id, user_id=current_user.id)
@@ -803,7 +806,9 @@ def _preview_allocations(
     if cycle is None:
         raise ValidationError("cannot sell without an open cycle")
     cycle_lots = session.scalars(
-        select(Lot).where(Lot.cycle_id == cycle.id, Lot.status == "OPEN")
+        select(Lot)
+        .options(selectinload(Lot.buy_trade))
+        .where(Lot.cycle_id == cycle.id, Lot.status == "OPEN")
     )
     lots = [lot for lot in cycle_lots if lot.remaining_qty > 0]
     lots_by_id = {lot.id: lot for lot in lots}
@@ -955,10 +960,18 @@ def edit_trade(
     begin_write(session)
     try:
         resolve_user_trade(session, trade_id, user_id=current_user.id)
+        matches = (
+            None
+            if "matches" not in payload.model_fields_set or payload.matches is None
+            else [_requested_match(item) for item in payload.matches]
+        )
         trade = TradeLedgerService(session, actor=actor).edit_trade(
             trade_id,
             revision=payload.revision,
-            changes=payload.model_dump(exclude_unset=True, exclude={"revision", "reason"}),
+            changes=payload.model_dump(
+                exclude_unset=True, exclude={"revision", "reason", "matches"}
+            ),
+            matches=matches,
             reason=payload.reason,
             commit=False,
         )
