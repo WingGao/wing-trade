@@ -437,26 +437,40 @@ class LongbridgeQuoteProvider:
                     result[canonical] = snapshot
         return result
 
-    def get_daily_candlesticks(
+    def get_candlesticks(
         self,
         symbol: str,
         *,
-        count: int = 25,
+        period: str = "day",
+        count: int = 120,
     ) -> list[Any]:
-        """拉取单只受支持证券最近 count 根常规交易时段前复权日 K 线。"""
+        """拉取单只受支持证券指定周期（day/week/month/quarter）最近 count 根常规时段前复权 K 线。"""
         if count <= 0:
             return []
         lb_symbol = to_longbridge_symbol(symbol)
         if lb_symbol is None:
             return []
 
+        period_attr_map = {
+            "day": "Day",
+            "week": "Week",
+            "month": "Month",
+            "quarter": "Quarter",
+        }
+        period_attr = period_attr_map.get(period.lower())
+        if period_attr is None:
+            raise ValueError(f"不支持的长桥 K 线周期: {period}")
+
         try:
             openapi = importlib.import_module("longbridge.openapi")
-            period_day = getattr(openapi, "Period").Day
+            period_enum = getattr(openapi, "Period")
+            if not hasattr(period_enum, period_attr):
+                return []
+            lb_period = getattr(period_enum, period_attr)
             adjust_forward = getattr(openapi, "AdjustType").ForwardAdjust
             sessions_intraday = getattr(openapi, "TradeSessions").Intraday
         except Exception:
-            period_day = "Day"
+            lb_period = period_attr
             adjust_forward = "ForwardAdjust"
             sessions_intraday = "Intraday"
 
@@ -465,7 +479,7 @@ class LongbridgeQuoteProvider:
             try:
                 items = ctx.candlesticks(
                     lb_symbol,
-                    period_day,
+                    lb_period,
                     count,
                     adjust_forward,
                     sessions_intraday,
@@ -473,7 +487,7 @@ class LongbridgeQuoteProvider:
             except TypeError:
                 items = ctx.candlesticks(
                     lb_symbol,
-                    period_day,
+                    lb_period,
                     count,
                     adjust_forward,
                 )
@@ -483,6 +497,15 @@ class LongbridgeQuoteProvider:
                 self._ctx = None
             raise
         return list(items or [])
+
+    def get_daily_candlesticks(
+        self,
+        symbol: str,
+        *,
+        count: int = 25,
+    ) -> list[Any]:
+        """拉取单只受支持证券最近 count 根常规交易时段前复权日 K 线。"""
+        return self.get_candlesticks(symbol, period="day", count=count)
 
     def get_intraday_lines(self, symbol: str) -> list[Any]:
         """拉取单只受支持证券（沪深/美股）的当日分钟分时序列。"""

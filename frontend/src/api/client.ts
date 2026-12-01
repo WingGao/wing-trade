@@ -1,4 +1,4 @@
-import type { Account, AnalyticsSummary, ApiError, AuthMeRead, AuthUser, DashboardMode, DashboardRead, IntradayRead, InviteUserRead, LotsRead, Position, ProfitSetting, ProfitTarget, Quote, RecalculationRead, RequestCodeRead, Security, SecurityCandidate, SellPreview, StrategyImportMode, StrategyRow, StrategyRowInput, StrategyRowUpdate, Trade, TradeUpdate, TradeUpdateRead, WatchlistItem, WatchlistUpdatePayload, WatchlistUpsertPayload, WeComNotificationSetting, WeComNotificationTestResult, WeComNotificationUpdate } from './types'
+import type { Account, AnalyticsSummary, ApiError, AuthMeRead, AuthUser, DashboardMode, DashboardRead, IntradayRead, InviteUserRead, LotsRead, Position, ProfitSetting, ProfitTarget, Quote, RecalculationRead, RemoteChartPeriod, RequestCodeRead, Security, SecurityCandidate, SecurityChartRead, SellPreview, StrategyImportMode, StrategyRow, StrategyRowInput, StrategyRowUpdate, Trade, TradeUpdate, TradeUpdateRead, WatchlistItem, WatchlistUpdatePayload, WatchlistUpsertPayload, WeComNotificationSetting, WeComNotificationTestResult, WeComNotificationUpdate } from './types'
 
 const base = import.meta.env.VITE_API_BASE ?? '/api/v1'
 
@@ -63,6 +63,8 @@ export const api = {
   lookupSecurities: (search: string) => request<{ securities: SecurityCandidate[]; error: string | null }>(`/securities/lookup?${query({ query: search })}`),
   /** 读取证券真实当日日内时序、场外基金估算分时或近期净值曲线及对应当前报价。 */
   intraday: (securityId: string, series: 'auto' | 'nav' = 'auto') => request<IntradayRead>(`/securities/${securityId}/intraday?${query({ series: series === 'auto' ? undefined : series })}`),
+  /** 读取证券多周期图表数据（日/周/月/季前复权 K 线）。 */
+  securityChart: (securityId: string, period: RemoteChartPeriod) => request<SecurityChartRead>(`/securities/${securityId}/chart?${query({ period })}`),
   /** 绑定、修改或清除场外基金的盘中估算跟踪参考标的。 */
   updateSecurityProxy: (securityId: string, payload: { proxySymbol: string | null; proxyName?: string | null; trackingRatio?: string | null }) => request<Security>(`/securities/${securityId}/proxy`, { method: 'PATCH', body: JSON.stringify(payload) }),
   createSecurity: (payload: Record<string, unknown>) => request<Security>('/securities', { method: 'POST', body: JSON.stringify(payload) }),

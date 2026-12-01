@@ -440,3 +440,15 @@ if (trade.side === 'SELL' && matchesModified.value) {
   payload.matches = validated.matches
 }
 ```
+
+## 15. 个股详情页多周期股价图（分时 / 日K / 周K / 月K / 季K）契约
+
+### 15.1 适用范围
+
+适用于个股详情（独立页、PC 首页右栏内嵌与移动端）的股价图区域（`SecurityDetailPanel.vue`、`IntradayChart.vue`、`KlineChart.vue`、`utils/kline.ts` 与 `api.securityChart`）。
+
+### 15.2 契约
+
+- **周期切换与防串台**：股票/ETF/指数支持 `分时 | 日K | 周K | 月K | 季K`（默认 `分时`），切换周期推进 `chartGeneration` 丢弃迟到响应，切换证券重置回 `分时`；场外基金（`OF`）保持既有「盘中估算 / 历史净值」切换，不显示股票 K 线 Tab。
+- **轮询与实时联动**：`分时` 保留 SSE 实时合并与离线 3 秒轮询；切换至 `日K / 周K / 月K / 季K` 时停止 3 秒轮询，K 线视图通过 `mergeQuoteIntoKlineBars` 将 SSE 实时有效报价同步更新至末根同周期 K 线的收盘/最高/最低价。
+- **渲染组件**：`分时` 沿用 `IntradayChart.vue`；`日K / 周K / 月K / 季K` 由基于 `lightweight-charts` 的 `KlineChart.vue` 渲染红涨绿跌蜡烛、MA5/MA10/MA20 均线与底部成交量副图，支持缩放/平移、`ResizeObserver` 自适应与防溢出中文悬浮详情卡；移动端 390×844 保持 5 列紧凑 Tab 且零横向溢出。

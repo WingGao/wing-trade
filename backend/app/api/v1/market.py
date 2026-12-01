@@ -9,10 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
+from app.config import settings
 from app.domain.exceptions import EntityNotFoundError
 from app.domain.markets import currency_for_market
 from app.domain.precision import round_price
 from app.domain.time import format_beijing_iso
+from app.market_data.chart import ChartDataProvider, ChartDataService, ChartPeriod
 from app.market_data.provider import QuoteSnapshot
 from app.market_data.security_info import (
     IntradayPoint,
@@ -27,6 +29,11 @@ from app.models.ledger import Security
 router = APIRouter()
 security_info_provider = SecurityInfoProvider()
 intraday_service = IntradayService(security_info_provider)
+chart_data_provider = ChartDataProvider(timeout_seconds=settings.quote_timeout_seconds)
+chart_data_service = ChartDataService(
+    chart_data_provider,
+    network_enabled=settings.quote_provider != "mock",
+)
 
 
 def _format_quote_payload(
@@ -281,6 +288,48 @@ async def read_intraday(
         "quote": _format_quote_payload(
             security, effective_quote, snapshot_stale=snapshot.is_stale
         ),
+        "provider": snapshot.provider,
+        "fetchedAt": format_beijing_iso(snapshot.fetched_at),
+        "isStale": snapshot.is_stale,
+        "error": snapshot.error,
+    }
+
+
+@router.get("/securities/{security_id}/chart")
+async def read_security_chart(
+    security_id: str,
+    period: ChartPeriod = Query(...),
+    _current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """返回指定周期（日/周/月/季前复权 K 线）图表数据，并利用内存与 SQLite 分层缓存。"""
+    security = session.get(Security, security_id)
+    if security is None:
+        raise EntityNotFoundError("找不到证券", details={"security_id": security_id})
+    snapshot = await chart_data_service.read(session, security, period)
+    currency = currency_for_market(security.market)
+    return {
+        "symbol": snapshot.symbol,
+        "currency": currency,
+        "period": snapshot.period,
+        "seriesKind": snapshot.series_kind,
+        "adjust": snapshot.adjust,
+        "tradingDate": snapshot.trading_date,
+        "asOfDate": snapshot.as_of_date,
+        "bars": [
+            {
+                "date": bar.date,
+                "open": format(bar.open, ".6f"),
+                "high": format(bar.high, ".6f"),
+                "low": format(bar.low, ".6f"),
+                "close": format(bar.close, ".6f"),
+                "volume": str(bar.volume),
+                "prevClose": format(bar.prev_close, ".6f") if bar.prev_close is not None else None,
+                "changePct": format(bar.change_pct, ".2f") if bar.change_pct is not None else None,
+                "amplitudePct": format(bar.amplitude_pct, ".2f") if bar.amplitude_pct is not None else None,
+            }
+            for bar in snapshot.bars
+        ],
         "provider": snapshot.provider,
         "fetchedAt": format_beijing_iso(snapshot.fetched_at),
         "isStale": snapshot.is_stale,

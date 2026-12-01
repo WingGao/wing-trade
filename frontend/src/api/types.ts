@@ -77,6 +77,9 @@ export interface EffectiveTarget extends ProfitSetting {
   targetPriceEstimate: string | null
 }
 
+export type ChartPeriod = 'intraday' | 'day' | 'week' | 'month' | 'quarter'
+export type RemoteChartPeriod = Exclude<ChartPeriod, 'intraday'>
+
 export interface IntradayRead {
   symbol: string
   currency: Currency
@@ -84,6 +87,33 @@ export interface IntradayRead {
   seriesKind?: 'intraday' | 'estimated_intraday' | 'nav'
   points: Array<{ time: string; price: string }>
   quote: Quote | null
+  provider: string
+  fetchedAt: string | null
+  isStale: boolean
+  error: string | null
+}
+
+export interface ChartBar {
+  date: string
+  open: string
+  high: string
+  low: string
+  close: string
+  volume: string
+  prevClose: string | null
+  changePct: string | null
+  amplitudePct: string | null
+}
+
+export interface SecurityChartRead {
+  symbol: string
+  currency: Currency
+  period: RemoteChartPeriod
+  seriesKind: 'kline'
+  adjust: string | null
+  tradingDate: string | null
+  asOfDate: string | null
+  bars: ChartBar[]
   provider: string
   fetchedAt: string | null
   isStale: boolean

@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { api } from '../api/client'
 import type {
   Account,
+  ChartPeriod,
   Currency,
   IntradayRead,
   Lot,
@@ -11,7 +12,9 @@ import type {
   LotsSummary,
   PositionRefreshScope,
   Quote,
+  RemoteChartPeriod,
   Security,
+  SecurityChartRead,
   SettledTradeDetail,
   StrategyRow,
 } from '../api/types'
@@ -28,6 +31,7 @@ import WatchlistSettingDialog from './WatchlistSettingDialog.vue'
 import SecurityStrategyCard from './SecurityStrategyCard.vue'
 import SecurityTradeListCard from './SecurityTradeListCard.vue'
 import IntradayChart from './IntradayChart.vue'
+import KlineChart from './KlineChart.vue'
 import QuoteBadge from './QuoteBadge.vue'
 import { useAccountsStore } from '../stores/accounts'
 import { usePreferencesStore } from '../stores/preferences'
@@ -43,6 +47,7 @@ import {
   priceDigits,
   trendClass,
 } from '../utils/format'
+import { mergeQuoteIntoKlineBars } from '../utils/kline'
 import { isPositionRefreshing, refreshPosition } from '../utils/recalculate'
 import {
   canonicalSymbolKey,
@@ -112,9 +117,21 @@ const proxyDialogVisible = ref(false)
 const watchlistDialogVisible = ref(false)
 const togglingWatch = ref(false)
 const fundSeriesMode = ref<'auto' | 'nav'>('auto')
+const chartPeriod = ref<ChartPeriod>('intraday')
+const periodChart = ref<SecurityChartRead | null>(null)
+const periodChartLoading = ref(false)
+const periodChartError = ref('')
 const mobileActionsOpen = ref(false)
 const mobileChartOpen = ref(false)
 const selectedLotId = ref('')
+
+const CHART_PERIOD_OPTIONS: Array<{ value: ChartPeriod; label: string }> = [
+  { value: 'intraday', label: '分时' },
+  { value: 'day', label: '日K' },
+  { value: 'week', label: '周K' },
+  { value: 'month', label: '月K' },
+  { value: 'quarter', label: '季K' },
+]
 
 const selectedLot = computed(() => lots.value.find((lot) => lot.id === selectedLotId.value))
 const normalizedMarket = computed(() => props.market.trim().toUpperCase())
@@ -158,6 +175,48 @@ const liveQuote = computed(() => quotesStore.bySymbol(canonicalKey.value))
 const displayIntraday = computed<IntradayRead | null>(() =>
   intraday.value ? mergeQuoteIntoIntraday(intraday.value, liveQuote.value ?? null) : null,
 )
+const showStockPeriodTabs = computed(() => Boolean(security.value && !isFund.value))
+const isKlinePeriod = computed(() => !isFund.value && chartPeriod.value !== 'intraday')
+const klinePeriodKey = computed<RemoteChartPeriod>(() =>
+  chartPeriod.value === 'week' || chartPeriod.value === 'month' || chartPeriod.value === 'quarter'
+    ? chartPeriod.value
+    : 'day',
+)
+const displayKlineBars = computed(() => {
+  const data = periodChart.value
+  if (!data || data.seriesKind !== 'kline') return []
+  return mergeQuoteIntoKlineBars(data.bars, currentQuote.value, klinePeriodKey.value)
+})
+const activeChartTitle = computed(() => {
+  if (displayIntraday.value?.seriesKind === 'estimated_intraday') return '盘中估算净值走势'
+  if (isFund.value) return '近期单位净值走势'
+  const labels: Record<ChartPeriod, string> = {
+    intraday: '分时走势图',
+    day: '日K线图',
+    week: '周K线图',
+    month: '月K线图',
+    quarter: '季K线图',
+  }
+  return labels[chartPeriod.value]
+})
+const activeChartMeta = computed(() => {
+  if (isFund.value || chartPeriod.value === 'intraday') {
+    return {
+      date: displayIntraday.value?.tradingDate ?? '',
+      provider: displayIntraday.value?.provider ?? '—',
+      fetchedAt: displayIntraday.value?.fetchedAt ?? null,
+      isStale: Boolean(displayIntraday.value?.isStale || marketError.value),
+      error: marketError.value,
+    }
+  }
+  return {
+    date: periodChart.value?.asOfDate ?? periodChart.value?.tradingDate ?? '',
+    provider: periodChart.value?.provider ?? '—',
+    fetchedAt: periodChart.value?.fetchedAt ?? null,
+    isStale: Boolean(periodChart.value?.isStale || periodChartError.value),
+    error: periodChartError.value || periodChart.value?.error || '',
+  }
+})
 const currentQuote = computed(() => {
   const baseQuote = lotQuote.value ?? intraday.value?.quote ?? null
   const merged = pickNewerQuote(baseQuote, liveQuote.value)
@@ -195,6 +254,7 @@ let alive = false
 let generation = 0
 let lotGeneration = 0
 let dataGeneration = 0
+let chartGeneration = 0
 let pollTimer: number | null = null
 let marketFlight: { generation: number; promise: Promise<void> } | null = null
 let stopWatchSymbol: (() => void) | null = null
@@ -287,15 +347,62 @@ async function loadLots(afterWrite = false): Promise<boolean> {
   return true
 }
 
-/** 每次行情请求完成三秒后再刷新；SSE 实时推送活跃或未绑定跟踪标的的场外基金均不开启 3 秒轮询。 */
+/** 每次行情请求完成三秒后再刷新；SSE 实时推送活跃、非分时周期或未绑定跟踪标的的场外基金均不开启 3 秒轮询。 */
 function schedulePoll(): void {
   clearTimer()
   if (!alive || document.hidden || !security.value || mutationActive.value || quotesStore.isLive) return
   if (isFund.value && (!hasProxyBinding.value || fundSeriesMode.value === 'nav')) return
+  if (!isFund.value && chartPeriod.value !== 'intraday') return
   pollTimer = window.setTimeout(() => {
     pollTimer = null
     void refreshMarket()
   }, 3000)
+}
+
+/** 按当前证券与目标周期拉取前复权 K 线，使用代次防护丢弃过期响应。 */
+async function loadPeriodChart(period: RemoteChartPeriod): Promise<void> {
+  if (!alive || !security.value) return
+  const currentGeneration = generation
+  const reqChartGen = ++chartGeneration
+  const id = security.value.id
+  periodChartLoading.value = true
+  periodChartError.value = ''
+  try {
+    const result = await api.securityChart(id, period)
+    if (!alive || currentGeneration !== generation || reqChartGen !== chartGeneration || chartPeriod.value !== period) {
+      return
+    }
+    periodChart.value = result
+    periodChartError.value = result.error ?? ''
+  } catch (cause) {
+    if (alive && currentGeneration === generation && reqChartGen === chartGeneration && chartPeriod.value === period) {
+      periodChartError.value = cause instanceof Error ? cause.message : '加载周期图表失败'
+    }
+  } finally {
+    if (alive && currentGeneration === generation && reqChartGen === chartGeneration) {
+      periodChartLoading.value = false
+    }
+  }
+}
+
+/** 切换股价图周期（分时 / 日K / 周K / 月K / 季K），非分时周期暂停 3 秒轮询。 */
+function switchChartPeriod(period: ChartPeriod): void {
+  if (chartPeriod.value === period) return
+  chartPeriod.value = period
+  periodChartError.value = ''
+  chartGeneration += 1
+  if (period === 'intraday') {
+    periodChart.value = null
+    periodChartLoading.value = false
+    schedulePoll()
+    if (!intraday.value && security.value) {
+      void refreshMarket()
+    }
+    return
+  }
+  clearTimer()
+  periodChart.value = null
+  void loadPeriodChart(period)
 }
 
 /** 先获取真实日内行情，再读取同份缓存计算的批次浮盈，失败保留上一份数据。 */
@@ -355,6 +462,11 @@ async function loadPanel(): Promise<void> {
   securityTargetVisible.value = false
   proxyDialogVisible.value = false
   fundSeriesMode.value = 'auto'
+  chartPeriod.value = 'intraday'
+  periodChart.value = null
+  periodChartLoading.value = false
+  periodChartError.value = ''
+  chartGeneration += 1
   try {
     const market = normalizedMarket.value
     const symbol = normalizedSymbol.value
@@ -503,6 +615,11 @@ function sellLot(payload: LotSellPayload): void {
 function handleProxySaved(updated: Security): void {
   security.value = updated
   fundSeriesMode.value = 'auto'
+  chartPeriod.value = 'intraday'
+  periodChart.value = null
+  periodChartLoading.value = false
+  periodChartError.value = ''
+  chartGeneration += 1
   invalidateReads()
   emit('mutated')
   void refreshMarket()
@@ -680,23 +797,28 @@ onBeforeUnmount(() => {
           <div class="panel-title chart-heading">
             <div class="chart-title-group">
               <span>
-                {{
-                  displayIntraday?.seriesKind === 'estimated_intraday'
-                    ? '盘中估算净值走势'
-                    : isFund
-                      ? '近期单位净值走势'
-                      : '当前日股价图'
-                }}
+                {{ activeChartTitle }}
                 <span class="muted">
-                  {{ displayIntraday?.tradingDate ?? '' }}{{
+                  {{ activeChartMeta.date }}{{
                     displayIntraday?.seriesKind === 'estimated_intraday'
                       ? (quotesStore.isLive ? ' · 盘中实时估算 · 实时推送' : ' · 盘中实时估算 · 每 3 秒刷新')
                       : isFund
                         ? ' · 已公布净值'
-                        : (quotesStore.isLive ? ' · 实时推送' : ' · 每 3 秒刷新')
+                        : chartPeriod === 'intraday'
+                          ? (quotesStore.isLive ? ' · 实时推送' : ' · 每 3 秒刷新')
+                          : ' · 前复权'
                   }}
                 </span>
               </span>
+              <el-button-group v-if="showStockPeriodTabs" size="small" class="chart-period-tabs" role="tablist" aria-label="股价图周期切换">
+                <el-button
+                  v-for="option in CHART_PERIOD_OPTIONS"
+                  :key="option.value"
+                  :type="chartPeriod === option.value ? 'primary' : 'default'"
+                  :aria-selected="chartPeriod === option.value"
+                  @click="switchChartPeriod(option.value)"
+                >{{ option.label }}</el-button>
+              </el-button-group>
               <el-button-group v-if="hasProxyBinding" size="small">
                 <el-button :type="fundSeriesMode === 'auto' ? 'primary' : 'default'" @click="switchFundSeries('auto')">盘中估算</el-button>
                 <el-button :type="fundSeriesMode === 'nav' ? 'primary' : 'default'" @click="switchFundSeries('nav')">历史净值</el-button>
@@ -716,11 +838,18 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template v-if="preferences.showDetailChart">
-          <el-alert v-if="marketError" :title="`行情刷新失败：${marketError}；保留最后有效数据作为过期参考。`" type="warning" :closable="false" class="status-alert" />
+          <el-alert v-if="activeChartMeta.error" :title="`行情刷新失败：${activeChartMeta.error}；保留最后有效数据作为过期参考。`" type="warning" :closable="false" class="status-alert" />
           <div class="muted">
-            来源 {{ displayIntraday?.provider ?? '—' }} · 获取 {{ formatDateTime(displayIntraday?.fetchedAt) }}<span v-if="displayIntraday?.isStale || marketError"> · 行情已过期</span>
+            来源 {{ activeChartMeta.provider }} · 获取 {{ formatDateTime(activeChartMeta.fetchedAt) }}<span v-if="activeChartMeta.isStale"> · 行情已过期</span>
           </div>
-          <IntradayChart :data="displayIntraday" />
+          <IntradayChart v-if="isFund || chartPeriod === 'intraday'" :data="displayIntraday" />
+          <KlineChart
+            v-else
+            :bars="displayKlineBars"
+            :currency="currency"
+            :period="klinePeriodKey"
+            :loading="periodChartLoading"
+          />
         </template>
       </el-card>
 
@@ -853,10 +982,21 @@ onBeforeUnmount(() => {
 
       <section class="m-section m-chart-box">
         <button type="button" class="m-section-head m-collapse-head" :aria-expanded="mobileChartOpen" @click="toggleMobileChart">
-          <span>{{ displayIntraday?.seriesKind === 'estimated_intraday' ? '盘中估算分时' : isFund ? '近期净值' : '日内分时' }} <span class="m-section-sub">{{ displayIntraday?.tradingDate ?? '' }}</span></span>
-          <span class="m-section-sub">{{ displayIntraday?.provider ?? '—' }}<span v-if="displayIntraday?.isStale || marketError"> · 已过期</span> · {{ mobileChartOpen ? '收起 ▴' : '展开 ▾' }}</span>
+          <span>{{ activeChartTitle }} <span class="m-section-sub">{{ activeChartMeta.date }}</span></span>
+          <span class="m-section-sub">{{ activeChartMeta.provider }}<span v-if="activeChartMeta.isStale"> · 已过期</span> · {{ mobileChartOpen ? '收起 ▴' : '展开 ▾' }}</span>
         </button>
         <template v-if="mobileChartOpen">
+          <div v-if="showStockPeriodTabs" class="m-period-tabs" role="tablist" aria-label="移动端股价图周期切换">
+            <button
+              v-for="option in CHART_PERIOD_OPTIONS"
+              :key="option.value"
+              type="button"
+              class="m-period-tab"
+              :class="{ 'is-active': chartPeriod === option.value }"
+              :aria-selected="chartPeriod === option.value"
+              @click="switchChartPeriod(option.value)"
+            >{{ option.label }}</button>
+          </div>
           <div v-if="hasProxyBinding" class="m-series-toggle">
             <span class="m-section-sub">{{ proxySummaryText }}</span>
             <el-button-group size="small">
@@ -864,8 +1004,18 @@ onBeforeUnmount(() => {
               <el-button :type="fundSeriesMode === 'nav' ? 'primary' : 'default'" @click="switchFundSeries('nav')">历史净值</el-button>
             </el-button-group>
           </div>
-          <div v-if="marketError" class="m-compact-note is-warning">行情刷新失败：{{ marketError }}；保留最后有效数据作为过期参考。</div>
-          <div class="m-chart-body"><IntradayChart :data="displayIntraday" /></div>
+          <div v-if="activeChartMeta.error" class="m-compact-note is-warning">行情刷新失败：{{ activeChartMeta.error }}；保留最后有效数据作为过期参考。</div>
+          <div class="m-chart-body">
+            <IntradayChart v-if="isFund || chartPeriod === 'intraday'" :data="displayIntraday" />
+            <KlineChart
+              v-else
+              :bars="displayKlineBars"
+              :currency="currency"
+              :period="klinePeriodKey"
+              :loading="periodChartLoading"
+              compact
+            />
+          </div>
         </template>
       </section>
 
@@ -1060,6 +1210,30 @@ onBeforeUnmount(() => {
 .m-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #edf0f5; }
 .m-detail-account { width: 124px; }
 .m-chart-body { padding: 4px 6px 6px; }
+.m-period-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px 8px 2px;
+}
+.m-period-tab {
+  height: 26px;
+  padding: 0 2px;
+  border: 1px solid #dbe2ec;
+  border-radius: 5px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.m-period-tab.is-active {
+  border-color: #409eff;
+  background: #409eff;
+  color: #ffffff;
+  font-weight: 600;
+}
 .m-lot-tools { display: flex; align-items: center; gap: 6px; }
 .m-refresh-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: #fdf6ec; border-bottom: 1px solid #f5e6c8; font-size: 11px; color: #a66a14; }
 </style>

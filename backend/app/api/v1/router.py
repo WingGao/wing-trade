@@ -50,6 +50,7 @@ from app.api.schemas.trade import (
 from app.api.utils import begin_write, fees_from, finish_write
 from app.api.v1.admin import router as admin_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.market import chart_data_provider as market_chart_data_provider
 from app.api.v1.market import router as market_router
 from app.api.v1.market import security_info_provider as market_security_info_provider
 from app.api.v1.notifications import get_wecom_channel
@@ -155,6 +156,11 @@ if _longbridge_provider is not None:
     market_security_info_provider.set_longbridge_intraday_fetcher(
         _longbridge_provider.get_intraday_lines,
         prev_close_fetcher=_read_longbridge_prev_close,
+    )
+    market_chart_data_provider.set_longbridge_candlesticks_fetcher(
+        lambda symbol, period, count: _longbridge_provider.get_candlesticks(
+            symbol, period=period, count=count
+        )
     )
 profit_alert_engine = ProfitAlertEngine(
     quote_hub=quote_hub,

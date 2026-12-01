@@ -289,3 +289,25 @@ return latest_price * remaining_qty - remaining_cost
   - 当 `quote_provider == "longbridge"` 时，复用 `LongbridgeQuoteProvider.get_daily_candlesticks()`（`Period.Day` + `AdjustType.ForwardAdjust` + `TradeSessions.Intraday`）作为 `SH`/`SZ`/`US` 主源（`longbridge-kline`），失败或空结果时自动降级回退；
   - 美股备源优先调用腾讯美股日 K 接口（按 `105->.OQ` / `106->.N` / `107->.AM` 交易所后缀映射与探测，命中后写回 `USMarketResolver`），失败时再回退东方财富美股日 K；A 股备源调用东方财富日 K。
 - **缓存与防打爆**：按各市场理论最新已收盘交易日判断 `security_daily_metrics` 新鲜度，同一已收盘交易日内零上游请求；进程内维护 30 分钟失败/节假日冷却与并发上限（4）、批量超时（4s）；`quote_provider == "mock"` 与 `mode == "cache"` 下严禁访问公网。
+
+---
+
+## Scenario: 多周期股价图（日K/周K/月K/季K）与分层持久化缓存（`security_chart_cache`）
+
+### 1. Scope / Trigger
+
+- 触发条件：修改多周期图表采集与缓存（`backend/app/market_data/chart.py`）、`security_chart_cache` 表、长桥通用 `get_candlesticks()` 或 `GET /api/v1/securities/{security_id}/chart?period=day|week|month|quarter`。
+- 多周期图表属于只读派生展示数据，任何上游拉取或持久化异常均不得阻塞账务写操作或污染账务事实。
+
+### 2. Contracts
+
+- **数据源路由**：
+  - `day|week|month|quarter`（前复权 `qfq`）：长桥优先（`SH`/`SZ`/`US`，若 SDK 缺少 `Period.Quarter` 则自动拉取月 K 并按自然季度确定性聚合为季 K）；A 股备源走东方财富 `kline/get`（`klt=101/102/103/104&fqt=1`）；美股备源走腾讯 `usfqkline/get`（季 K 由月 K 聚合）再回退东方财富。
+- **分层缓存与持久化**：
+  - `day|week|month|quarter`：进程内存 LRU + SQLite `security_chart_cache`（唯一键 `security_id + period + adjust`）双层持久化缓存。休市且 `as_of_date >= expected_closed_date` 时直接命中 SQLite，**跨重启零上游请求**；交易时段按 TTL（日K 60s、周/月/季K 5 分钟）节流刷新；上游异常降级返回持久化缓存并标记 `isStale=true`（附 30s 失败冷却）。
+  - `QUOTE_PROVIDER=mock` 下严禁访问公网；场外基金（`OF`）不返回伪造股票 K 线。
+
+### 3. Tests Required
+
+- 单元测试（`backend/tests/unit/test_chart_data.py`）：覆盖月 K 聚合季 K、JSON 往返精度、休市跨重启 SQLite 零上游命中、交易时段 TTL 与故障降级及长桥季 K 退化聚合。
+- 集成测试（`backend/tests/integration/test_chart_api.py`）：覆盖 `/chart` 接口多周期响应、重启后 SQLite 命中与非法 `period` 422 拦截。

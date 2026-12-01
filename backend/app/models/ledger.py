@@ -329,6 +329,26 @@ class SecurityDailyMetric(Base):
     provider: Mapped[str | None] = mapped_column(String(64))
 
 
+class SecurityChartCache(Base):
+    """证券历史 K 线持久化缓存表，按证券、周期与复权口径缓存只读派生 K 线序列。"""
+
+    __tablename__ = "security_chart_cache"
+    __table_args__ = (
+        UniqueConstraint("security_id", "period", "adjust", name="uq_security_chart_cache_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    security_id: Mapped[str] = mapped_column(
+        ForeignKey("securities.id", ondelete="CASCADE"), nullable=False
+    )
+    period: Mapped[str] = mapped_column(String(16), nullable=False)
+    adjust: Mapped[str] = mapped_column(String(16), nullable=False, default="qfq")
+    as_of_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (Index("ix_audit_events_entity", "entity_type", "entity_id", "created_at"),)

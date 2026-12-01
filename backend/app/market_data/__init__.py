@@ -11,6 +11,13 @@ from .calendar import (
     OpenFundCalendar,
     USTradingCalendar,
 )
+from .chart import (
+    ChartBar,
+    ChartDataProvider,
+    ChartDataService,
+    ChartPeriod,
+    ChartSnapshot,
+)
 from .collector import CircuitBreakerState, QuoteCollector
 from .factory import create_quote_provider
 from .hub import MarketDataHub
@@ -43,6 +50,11 @@ from .service import QuoteService
 
 __all__ = [
     "AShareTradingCalendar",
+    "ChartBar",
+    "ChartDataProvider",
+    "ChartDataService",
+    "ChartPeriod",
+    "ChartSnapshot",
     "DailyAmplitudeProvider",
     "DailyAmplitudeService",
     "DailyAmplitudeSnapshot",
