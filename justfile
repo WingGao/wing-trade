@@ -18,3 +18,7 @@ frontend:
 check:
     uv run --cache-dir .uv-cache --project backend python -m compileall -q backend/app backend/tests
     pnpm --dir frontend run type-check
+
+# 将个股买卖详情长图重叠切割为多张小图（默认处理 scripts/input_imgs，可透传脚本参数）。
+split-img *args:
+    uv run --cache-dir .uv-cache scripts/split_img.py {{args}}
