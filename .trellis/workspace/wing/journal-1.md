@@ -869,3 +869,29 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 37: 强化买卖策略联动与到价通知
+<!-- trellis-session: v=2 fp=3468fcf44527a6eb -->
+
+**Date**: 2026-12-01
+**Task**: 强化买卖策略联动与到价通知
+**Branch**: `master`
+
+### Summary
+
+实现买卖交易按价格松耦合关联策略档位并自动流转状态、策略表快捷买卖入口、修正待执行档位不显示到卖价高亮，以及待执行/已买入档位到价企微自动推送与行情订阅覆盖
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `cdfb45c` | feat: 强化买卖策略联动、快捷入口与到价企微推送 |
+
+### Testing
+
+- [OK] backend pytest 17 passed + ruff 0 issues; frontend type-check + playwright unit 5 passed + vite build
+
+### Status
+
+[OK] **Completed**

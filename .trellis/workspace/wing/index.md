@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 36
+- **Total Sessions**: 37
 - **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~871 | Active |
+| `journal-1.md` | ~897 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 37 | 2026-12-01 | 强化买卖策略联动与到价通知 | `cdfb45c` | `master` |
 | 36 | 2026-12-01 | 个股详情持仓批次下方新增默认收起的分页交易明细 | `5114866` | `master` |
 | 35 | 2026-11-30 | 增加全局黑白模式 CSS 滤镜功能 | `1522ccf` | `master` |
 | 34 | 2026-11-27 | Dashboard 分栏 URL Hash 导航与企微通知红涨绿跌 | `aff1474`, `eae6e71` | `master` |
