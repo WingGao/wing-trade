@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端质量门禁与测试校验标准"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "状态同步与多标签隔离一致性检查"}
