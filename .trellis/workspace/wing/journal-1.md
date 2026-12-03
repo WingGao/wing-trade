@@ -994,3 +994,35 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 42: 账户级交易流水 CSV 批量导入与新标的自动建档
+<!-- trellis-session: v=2 fp=a0441df3a2adcaa8 -->
+
+**Date**: 2026-12-03
+**Task**: 账户级交易流水 CSV 批量导入与新标的自动建档
+**Branch**: `master`
+
+### Summary
+
+在交易流水页新增账户级（跨多标的）CSV 批量导入能力，支持预览零写库自动识别已有与未建档标的、按标的独立执行仅追加校验与账户费率计算、最低/最高优先卖出配对模拟及单事务原子建档落库，桌面端与移动端 375px 均完成适配。
+
+### Main Changes
+
+- 后端新增 AccountTradeImportRequest/RowInput、标的解析器与 TradeImportService.preview_account/commit_account，并注册 /accounts/{account_id}/trades/import(/preview) 路由（接入 get_effective_user 代管上下文）
+- 前端扩展 tradeCsv.ts 账户级解析与按币种示例模板，新建 AccountTradeCsvImportDialog.vue 弹窗，并在 TradesPage.vue 桌面端与移动端接入入口与导入后自动刷新
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `130ab5f` | feat: 新增账户级交易流水 CSV 批量导入与新标的自动建档 |
+
+### Testing
+
+- [OK] 后端 compileall 与 pytest 16 passed（账户级导入集成测试 + 个股导入回归 + 管理员代管 + 费率单测）
+- [OK] 前端 vue-tsc --noEmit、vite build 与 Playwright 单元测试 18 passed
+
+### Status
+
+[OK] **Completed**
