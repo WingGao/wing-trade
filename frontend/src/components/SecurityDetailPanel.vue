@@ -498,7 +498,7 @@ async function loadPanel(): Promise<void> {
       accountId.value = matchingAccounts.value[0]?.id ?? ''
     }
     if (!props.embedded && accountId.value) {
-      accountsStore.setActiveAccount(accountId.value)
+      accountsStore.setActiveAccount(accountId.value, { persist: false })
       emit('account-change', accountId.value)
     }
     await loadLots()
@@ -777,7 +777,7 @@ watch(
       }
       if (!mutationActive.value) void reloadLots()
       if (accountChanged && !props.embedded) {
-        if (account) accountsStore.setActiveAccount(account)
+        if (account) accountsStore.setActiveAccount(account, { persist: true })
         emit('account-change', account)
       }
     }

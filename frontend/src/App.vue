@@ -77,7 +77,7 @@
         <span class="brand-mark">翼</span>
         <div><strong>交易账本</strong><small>Portfolio Journal</small></div>
       </div>
-      <el-menu :default-active="route.path" router class="nav" background-color="transparent" text-color="#a7b1c2" active-text-color="#fff">
+      <el-menu :default-active="desktopMenuActive" router class="nav" background-color="transparent" text-color="#a7b1c2" active-text-color="#fff">
         <el-menu-item :index="workspacePath('/dashboard')">总览 Dashboard</el-menu-item>
         <el-menu-item :index="workspacePath('/trades')">交易流水 Trades</el-menu-item>
         <el-menu-item :index="workspacePath('/analytics')">复盘分析 Analytics</el-menu-item>
@@ -163,7 +163,12 @@
       <span>数据刷新中</span>
     </div>
   </transition>
-  <CreateAccountDialog v-if="auth.user" v-model="createAccountVisible" :default-currency="createDefaultCurrency" />
+  <CreateAccountDialog
+    v-if="auth.user"
+    v-model="createAccountVisible"
+    :default-currency="createDefaultCurrency"
+    @created="handleAccountCreated"
+  />
   <EditAccountDialog v-if="auth.user" v-model="editAccountVisible" :account="accountsStore.activeAccount" />
 </template>
 
@@ -171,9 +176,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { setUnauthorizedHandler } from './api/client'
-import type { Currency, DashboardPosition } from './api/types'
+import type { Account, Currency, DashboardPosition } from './api/types'
 import CreateAccountDialog from './components/CreateAccountDialog.vue'
 import EditAccountDialog from './components/EditAccountDialog.vue'
+import { syncDocumentTitle } from './router'
 import { useAccountsStore } from './stores/accounts'
 import { useAuthStore } from './stores/auth'
 import { useLedgerStore } from './stores/ledger'
@@ -181,7 +187,12 @@ import { usePreferencesStore } from './stores/preferences'
 import { useQuotesStore } from './stores/quotes'
 import { useWatchlistStore } from './stores/watchlist'
 import { useViewport } from './utils/viewport'
-import { buildWorkspacePath, stripActingPrefix } from './utils/workspaceRoute'
+import {
+  buildWorkspacePath,
+  isWorkspaceBusinessPath,
+  parseWorkspacePath,
+  stripWorkspacePrefixes,
+} from './utils/workspaceRoute'
 
 const auth = useAuthStore()
 const accountsStore = useAccountsStore()
@@ -199,8 +210,12 @@ const createDefaultCurrency = ref<Currency>('USD')
 let accountSwitchSequence = 0
 
 const isPublicRoute = computed(() => Boolean(route.meta.public))
-/** 剥离代管前缀后的规范业务路径。 */
-const normalizedPath = computed(() => stripActingPrefix(route.path))
+/** 剥离代管前缀与账户前缀后的规范业务路径。 */
+const normalizedPath = computed(() => stripWorkspacePrefixes(route.path))
+/** 计算桌面端侧边栏当前高亮项，个股详情页归属到总览导航。 */
+const desktopMenuActive = computed(() =>
+  normalizedPath.value.startsWith('/security/') ? workspacePath('/dashboard') : route.path,
+)
 /** 计算当前页面标题，供移动端极简顶栏展示。 */
 const pageTitle = computed(() => (normalizedPath.value === '/dashboard' ? '总览' : String(route.meta.title ?? '交易账本')))
 /** 当前正在代管的目标用户展示名。 */
@@ -208,9 +223,10 @@ const actingUserLabel = computed(() => auth.actingUser?.displayName || auth.acti
 /** 判断全局账务或关注列表快照是否正在刷新，用于展示非阻塞刷新提示。 */
 const isGlobalRefreshing = computed(() => Boolean(auth.user) && !isPublicRoute.value && (ledgerStore.loading || watchlistStore.loading))
 
-/** 构造在当前代管上下文下保留 /u/:userId 前缀的业务导航路径。 */
-function workspacePath(path: string): string {
-  return buildWorkspacePath(path, auth.actingUser?.id)
+/** 构造在当前代管上下文与资金账户下包含规范前缀的业务导航路径。 */
+function workspacePath(path: string, accountIdOverride?: string | null): string {
+  const targetAccountId = accountIdOverride !== undefined ? accountIdOverride : accountsStore.activeAccountId
+  return buildWorkspacePath(path, auth.actingUser?.id, targetAccountId)
 }
 
 /** 判断底部导航项是否处于当前激活路由。 */
@@ -241,29 +257,54 @@ function pickFirstActivePosition(positions: DashboardPosition[]): DashboardPosit
   return sorted[0] ?? null
 }
 
-/** 切换全局资金账户；若当前停留在个股详情页，则跳转到目标账户的第一个持仓详情（无持仓时回到总览）。 */
+/** 切换全局资金账户并同步更新 URL 路径；若当前停留在个股详情页，则跳转到目标账户的第一个持仓详情（无持仓时回到总览）。 */
 async function handleAccountChange(accountId: string): Promise<void> {
-  accountsStore.setActiveAccount(accountId)
-  if (!normalizedPath.value.startsWith('/security/')) return
-  const requestId = ++accountSwitchSequence
-  const snapshot = await ledgerStore.loadDashboard({
-    accountId,
-    includeClosed: preferencesStore.includeClosed,
-    mode: 'cache',
-  })
-  if (requestId !== accountSwitchSequence || !normalizedPath.value.startsWith('/security/')) return
-  const first = snapshot ? pickFirstActivePosition(snapshot.positions) : null
-  if (first?.market && first?.symbol) {
-    await router.push({
-      path: workspacePath(`/security/${first.market}/${first.symbol}`),
-      query: {
-        accountId,
-        strategyId: first.strategyId,
-      },
+  if (!accountId) return
+  const currentUrlAccountId = parseWorkspacePath(route.path).accountId
+  if (accountId === accountsStore.activeAccountId && currentUrlAccountId === accountId) return
+  accountsStore.setActiveAccount(accountId, { persist: true })
+  if (normalizedPath.value.startsWith('/security/')) {
+    const requestId = ++accountSwitchSequence
+    const snapshot = await ledgerStore.loadDashboard({
+      accountId,
+      includeClosed: preferencesStore.includeClosed,
+      mode: 'cache',
     })
+    if (requestId !== accountSwitchSequence || !normalizedPath.value.startsWith('/security/')) return
+    const first = snapshot ? pickFirstActivePosition(snapshot.positions) : null
+    if (first?.market && first?.symbol) {
+      await router.push({
+        path: workspacePath(`/security/${first.market}/${first.symbol}`, accountId),
+        query: first.strategyId ? { strategyId: first.strategyId } : {},
+      })
+      return
+    }
+    await router.push(workspacePath('/dashboard', accountId))
     return
   }
-  await router.push(workspacePath('/dashboard'))
+  if (!isWorkspaceBusinessPath(normalizedPath.value)) return
+  const targetPath = workspacePath(normalizedPath.value, accountId)
+  const targetHash = normalizedPath.value === '/dashboard' ? '' : route.hash
+  if (route.path === targetPath && route.hash === targetHash) return
+  await router.push({
+    path: targetPath,
+    query: route.query,
+    hash: targetHash,
+  })
+}
+
+/** 顶栏弹窗新建账户成功后，将工作台 URL 同步切换至新账户路径。 */
+async function handleAccountCreated(account: Account): Promise<void> {
+  if (!isWorkspaceBusinessPath(normalizedPath.value)) return
+  const targetBusinessPath = normalizedPath.value.startsWith('/security/')
+    ? '/dashboard'
+    : normalizedPath.value
+  const targetPath = workspacePath(targetBusinessPath, account.id)
+  await router.push({
+    path: targetPath,
+    query: targetBusinessPath === '/dashboard' ? {} : route.query,
+    hash: '',
+  })
 }
 
 /** 打开新建资金账户弹窗，若当前尚无美元账户则默认推荐 USD。 */
@@ -279,12 +320,17 @@ function openEditAccount(): void {
   editAccountVisible.value = true
 }
 
-/** 清空当前工作台用户级前端缓存与 SSE 连接。 */
-function resetWorkspaceStores(): void {
+/** 清空除账户列表外的用户级临时缓存与 SSE 连接（供切换代管用户时保留路由守卫刚加载的新账户列表）。 */
+function resetTransientWorkspaceStores(): void {
   quotesStore.reset()
-  accountsStore.reset()
   ledgerStore.reset()
   watchlistStore.clear()
+}
+
+/** 清空当前工作台全部用户级前端缓存与 SSE 连接。 */
+function resetWorkspaceStores(): void {
+  resetTransientWorkspaceStores()
+  accountsStore.reset()
 }
 
 /** 处理主动退出登录并返回登录页。 */
@@ -304,13 +350,30 @@ watch(
   (effectiveUserId, previousEffectiveUserId) => {
     if (effectiveUserId) {
       if (previousEffectiveUserId && previousEffectiveUserId !== effectiveUserId) {
-        resetWorkspaceStores()
+        resetTransientWorkspaceStores()
       }
-      void accountsStore.loadAccounts(true)
+      const routeAccountId = parseWorkspacePath(route.path).accountId
+      void accountsStore.loadAccounts(false, {
+        preferredAccountId: routeAccountId,
+        persistSelection: false,
+      })
       quotesStore.connect()
     } else if (!auth.user) {
       resetWorkspaceStores()
     }
+  },
+  { immediate: true },
+)
+
+watch(
+  [
+    () => route.fullPath,
+    () => accountsStore.activeAccount?.name,
+    () => auth.actingUser?.displayName,
+    () => auth.actingUser?.email,
+  ],
+  () => {
+    syncDocumentTitle(route)
   },
   { immediate: true },
 )

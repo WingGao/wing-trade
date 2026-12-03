@@ -167,3 +167,24 @@ if (generation === previewGeneration) preview.value = result
 - **单一长连接保活**：`App.vue` 在用户登录后调用 `quotesStore.connect()` 维护单一 `EventSource('/api/v1/quotes/stream')`，登出或 401 时立即 `reset()` 断开并清空内存报价。
 - **账务事实归服务端，盘中浮盈前端精确派生**：REST `/dashboard` 仍为持股数、剩余成本、平均成本、已实现收益和 `needsRefresh` 的唯一事实源；`DashboardPage.vue` 通过只读 `computed` 投影最新 SSE 报价并严格复刻 `empty/unavailable/partial/stale/fresh` 覆盖状态，`partial/unavailable` 时总市值与总浮盈必为 `null`。
 - **轮询收敛与平滑降级**：`quotesStore.isLive === true` 时停止 10 秒定时轮询；SSE 连续失败达到阈值自动进入 `offline` 并恢复按 `pollAfterSeconds` 降级轮询，不抛未捕获异常。
+
+## Scenario: URL 路径驱动多账户并行查看
+
+### 1. Scope / Trigger
+
+- 触发条件：修改前端工作台路由、主导航跳转、账户切换/创建逻辑，或 `useAccountsStore`（`frontend/src/stores/accounts.ts`）与 `workspaceRoute.ts`（`frontend/src/utils/workspaceRoute.ts`）。
+- 任何工作台业务路由都应通过 URL 路径显式绑定当前资金账户，保证多标签页并行查看互不干扰。
+
+### 2. Signatures
+
+- 规范路径：本人视角 `/a/:accountId/(dashboard|trades|analytics|security/:market/:symbol)`；管理员代管视角 `/u/:userId/a/:accountId/...`。
+- `buildWorkspacePath(path, actingUserId?, accountId?)`、`parseWorkspacePath(path)`、`stripWorkspacePrefixes(path)`、`formatDocumentTitle(baseTitle, options)`。
+- `useAccountsStore().loadAccounts(force?, { preferredAccountId?, preferredCurrency?, persistSelection? })`、`setActiveAccount(accountId, { persist? })`、`resolveDefaultAccountId(preferredCurrency?)`。
+
+### 3. Contracts
+
+- **路由守卫统一对齐**：`router.beforeEach` 在用户上下文就绪后加载账户并规范化 URL：有效 `:accountId` 直接锁定；裸路径或旧 `?accountId=` 查询参数自动 `replace` 规范化并保留其余 query 与 `#hash`；无效/跨用户 `:accountId` 自动回退至默认有效账户并修正 URL。
+- **多标签隔离持久化**：`localStorage` 仅用于“打开不带 `:accountId` 的裸链接时的默认回退值”。路由守卫同步已带 `:accountId` 的路径或面板初始化时必须传 `{ persist: false }`，禁止被动刷新旧标签页覆写用户最近主动选择的默认账户。
+- **无同币种账户兜底**：裸路径访问 `/security/:market/:symbol` 时按市场推断期望币种（`US -> USD`，其余 `CNY`）；若用户尚无该币种账户，停留在裸路径展示“暂无该币种账户”引导，不强制重定向到异币种账户。
+- **单飞并发去重**：`loadAccounts` 按 `effectiveUserId` 复用在途请求；切换代管用户时仅清空非账户临时缓存，不误清路由守卫刚加载的新用户账户列表。
+- **标签页标题同步**：工作台页面通过 `syncDocumentTitle` 展示 `[账户名] 页面标题 - 交易账本`（代管态为 `[用户名 · 账户名] 页面标题 - 交易账本`），并在账户重命名后实时更新。

@@ -190,7 +190,7 @@ test('无活动仓位仍有刷新入口，详情导航保留快照账户和策�
   await page.reload()
   await page.locator('.ap-list .ap-code-link').click()
   await page.locator('.workspace-detail').getByRole('button', { name: '独立页打开' }).click()
-  await expect(page).toHaveURL(new RegExp(`accountId=${accountId}.*strategyId=${strategyId}`))
+  await expect(page).toHaveURL(new RegExp(`/a/${accountId}/security/SH/600519\\?strategyId=${strategyId}$`))
   await expect.poll(() => state.lotsRequests.some((url) => url.searchParams.get('accountId') === accountId && url.searchParams.get('strategyId') === strategyId)).toBe(true)
   await expect(page.getByRole('button', { name: '刷新持仓', exact: true })).toBeVisible()
 })

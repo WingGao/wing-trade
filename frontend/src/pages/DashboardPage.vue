@@ -546,13 +546,17 @@ async function chooseSecurity(candidate: SecurityCandidate) {
   }
 }
 
-/** 创建当前证券币种对应的账户，并同步切换全局账户与刷新批次列表。 */
+/** 创建当前证券币种对应的账户，并同步切换全局账户、更新路径与刷新批次列表。 */
 async function createAccountForCurrency(currency: 'CNY' | 'USD') {
   try {
     const result = await ElMessageBox.prompt(`请输入 ${currency} 账户名称`, `创建 ${currency} 账户`, { inputValue: currency === 'USD' ? '美股账户' : 'A股账户' })
     const account = await accountsStore.createAccount({ name: result.value, currency })
     selectedAccountId.value = account.id
     ElMessage.success(`${currency} 账户已创建`)
+    const targetPath = buildWorkspacePath('/dashboard', auth.actingUser?.id, account.id)
+    if (route.path !== targetPath || route.hash) {
+      await router.push({ path: targetPath, query: route.query, hash: '' })
+    }
     if (selectedSecurity.value) selectedLots.value = (await api.lots(selectedSecurity.value.id, false, account.id)).lots
   } catch {
     // 用户取消或接口失败时不改变当前记录。
@@ -568,23 +572,24 @@ async function reloadQuickTrade() {
   }
 }
 
-/** 根据持仓内置证券标识打开独立个股详情页，不再依赖独立行情状态。 */
+/** 根据持仓内置证券标识打开独立个股详情页，将账户 ID 写入路径前缀并保留策略参数。 */
 async function openPosition(position: DashboardPosition) {
-  const account = dashboard.value?.accountId
+  const account = dashboard.value?.accountId || accountsStore.activeAccountId || undefined
   const realStrategyId = position.strategyId?.startsWith('watchlist:') ? undefined : position.strategyId
+  const query = realStrategyId ? { strategyId: realStrategyId } : {}
   if (position.market && position.symbol) {
     router.push({
-      path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id),
-      query: { accountId: account, strategyId: realStrategyId },
+      path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id, account),
+      query,
     })
     return
   }
   const securities = await api.securities()
   const security = securities.find((item) => item.id === position.securityId)
-  if (security && pageAlive.value && account === dashboard.value?.accountId) {
+  if (security && pageAlive.value && account === (dashboard.value?.accountId || accountsStore.activeAccountId || undefined)) {
     router.push({
-      path: buildWorkspacePath(`/security/${security.market}/${security.symbol}`, auth.actingUser?.id),
-      query: { accountId: account, strategyId: realStrategyId },
+      path: buildWorkspacePath(`/security/${security.market}/${security.symbol}`, auth.actingUser?.id, account),
+      query,
     })
   } else ElMessage.warning('找不到证券基础信息')
 }
@@ -626,9 +631,6 @@ watch(() => accountsStore.activeAccountId, (nextAccountId) => {
   crossAccountWatchedMap.value = {}
   if (!selectedSecurity.value) selectedAccountId.value = nextAccountId
   if (!pageAlive.value || nextAccountId === dashboard.value?.accountId) return
-  if (route.hash) {
-    void router.replace({ path: route.path, query: route.query, hash: '' })
-  }
   queryGeneration += 1
   ledger.invalidateDashboard()
   void loadValuation('auto')

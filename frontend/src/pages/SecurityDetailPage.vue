@@ -32,7 +32,13 @@ const { isMobile } = useViewport()
 
 const routeMarket = computed(() => String(route.params.market ?? '').toUpperCase())
 const routeSymbol = computed(() => String(route.params.symbol ?? '').toUpperCase())
-const requestedAccountId = computed(() => (typeof route.query.accountId === 'string' ? route.query.accountId : undefined))
+const requestedAccountId = computed(() => {
+  const paramId = typeof route.params.accountId === 'string' ? route.params.accountId.trim() : ''
+  if (paramId) return paramId
+  return typeof route.query.accountId === 'string' && route.query.accountId.trim()
+    ? route.query.accountId.trim()
+    : undefined
+})
 const requestedStrategyId = computed(() => (typeof route.query.strategyId === 'string' ? route.query.strategyId : undefined))
 const currentAccountId = ref(requestedAccountId.value ?? accountsStore.activeAccountId ?? '')
 const currency = computed<Currency>(() => (routeMarket.value === 'US' ? 'USD' : 'CNY'))
@@ -88,16 +94,14 @@ function isCurrentPosition(position: DashboardPosition): boolean {
   )
 }
 
-/** 从详情页活动仓位列表切换到目标个股，并保留当前账户、策略与代管用户范围。 */
+/** 从详情页活动仓位列表切换到目标个股，并保留当前账户路径、策略与代管用户范围。 */
 function switchPosition(position: DashboardPosition): void {
   if (!position.market || !position.symbol || isCurrentPosition(position)) return
   const realStrategyId = position.strategyId?.startsWith('watchlist:') ? undefined : position.strategyId
+  const targetAccountId = currentAccountId.value || ledger.dashboard?.accountId || accountsStore.activeAccountId || undefined
   void router.push({
-    path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id),
-    query: {
-      accountId: currentAccountId.value || ledger.dashboard?.accountId || undefined,
-      strategyId: realStrategyId,
-    },
+    path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id, targetAccountId),
+    query: realStrategyId ? { strategyId: realStrategyId } : {},
   })
 }
 
@@ -112,10 +116,22 @@ function ensureActivePositions(targetAccountId = currentAccountId.value): void {
   })
 }
 
-/** 响应详情面板内账户切换并同步加载活动仓位缓存。 */
+/** 响应详情面板内账户切换，同步更新 URL 路径并加载活动仓位缓存。 */
 function handlePanelAccountChange(nextAccountId: string): void {
   currentAccountId.value = nextAccountId
   ensureActivePositions(nextAccountId)
+  if (!nextAccountId || !routeMarket.value || !routeSymbol.value) return
+  const targetPath = buildWorkspacePath(
+    `/security/${routeMarket.value}/${routeSymbol.value}`,
+    auth.actingUser?.id,
+    nextAccountId,
+  )
+  if (route.path !== targetPath) {
+    void router.push({
+      path: targetPath,
+      query: requestedStrategyId.value ? { strategyId: requestedStrategyId.value } : {},
+    })
+  }
 }
 
 /** 详情面板发生记账或重算后，静默刷新活动仓位缓存快照。 */
