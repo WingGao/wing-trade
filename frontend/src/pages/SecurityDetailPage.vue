@@ -9,6 +9,11 @@ import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
 import { usePreferencesStore } from '../stores/preferences'
 import { useQuotesStore } from '../stores/quotes'
+import {
+  mergePositionsWithWatchlist,
+  projectWatchlistWithQuotes,
+  useWatchlistStore,
+} from '../stores/watchlist'
 import { formatMoney, formatSignedPercent, priceDigits, trendClass } from '../utils/format'
 import { refreshPosition } from '../utils/recalculate'
 import { projectDashboardWithQuotes } from '../utils/valuation'
@@ -22,6 +27,7 @@ const auth = useAuthStore()
 const ledger = useLedgerStore()
 const preferences = usePreferencesStore()
 const quotesStore = useQuotesStore()
+const watchlistStore = useWatchlistStore()
 const { isMobile } = useViewport()
 
 const routeMarket = computed(() => String(route.params.market ?? '').toUpperCase())
@@ -31,7 +37,7 @@ const requestedStrategyId = computed(() => (typeof route.query.strategyId === 's
 const currentAccountId = ref(requestedAccountId.value ?? accountsStore.activeAccountId ?? '')
 const currency = computed<Currency>(() => (routeMarket.value === 'US' ? 'USD' : 'CNY'))
 
-/** 当前账户的活动仓位快照（叠加实时行情），供详情页左侧与顶部切换使用。 */
+/** 当前账户的活动仓位快照（叠加实时行情与关注列表），供详情页左侧与顶部切换使用。 */
 const activePositions = computed<DashboardPosition[]>(() => {
   const snapshot = ledger.dashboard
     ? projectDashboardWithQuotes(ledger.dashboard, quotesStore.quotesMap)
@@ -42,7 +48,12 @@ const activePositions = computed<DashboardPosition[]>(() => {
   } else if (snapshot.currency && snapshot.currency !== currency.value) {
     return []
   }
-  return [...snapshot.positions]
+  const accountWatchlist =
+    !watchlistStore.accountId || watchlistStore.accountId === snapshot.accountId
+      ? projectWatchlistWithQuotes(watchlistStore.items, quotesStore.quotesMap)
+      : []
+  const merged = mergePositionsWithWatchlist(snapshot.positions, accountWatchlist, true)
+  return [...merged]
     .filter((position) => Boolean(position.market && position.symbol))
     .sort((left, right) => {
       const leftVal = Number(left.quote?.changePct)
@@ -55,6 +66,13 @@ const activePositions = computed<DashboardPosition[]>(() => {
       return rightVal - leftVal
     })
 })
+
+/** 移动端顶部横向切换条使用的仓位列表，遵循“显示关注”偏好。 */
+const mobileSwitchPositions = computed<DashboardPosition[]>(() =>
+  preferences.showWatchlist
+    ? activePositions.value
+    : activePositions.value.filter((position) => !position.isWatchlistOnly),
+)
 
 /** 当前正在查看的持仓唯一键，供左侧活动仓位列表高亮。 */
 const currentPositionKey = computed<string | null>(() => {
@@ -73,11 +91,12 @@ function isCurrentPosition(position: DashboardPosition): boolean {
 /** 从详情页活动仓位列表切换到目标个股，并保留当前账户、策略与代管用户范围。 */
 function switchPosition(position: DashboardPosition): void {
   if (!position.market || !position.symbol || isCurrentPosition(position)) return
+  const realStrategyId = position.strategyId?.startsWith('watchlist:') ? undefined : position.strategyId
   void router.push({
     path: buildWorkspacePath(`/security/${position.market}/${position.symbol}`, auth.actingUser?.id),
     query: {
       accountId: currentAccountId.value || ledger.dashboard?.accountId || undefined,
-      strategyId: position.strategyId,
+      strategyId: realStrategyId,
     },
   })
 }
@@ -162,10 +181,12 @@ watch(
     <div :class="['detail-layout', { 'detail-layout--with-aside': activePositions.length > 0 }]">
       <aside v-if="activePositions.length" class="detail-pos-aside" aria-label="活动仓位快速切换">
         <ActivePositionList
+          v-model:show-watchlist="preferences.showWatchlist"
           :positions="activePositions"
           :total-open-positions="ledger.dashboard?.summary.totalOpenPositions ?? activePositions.length"
           :currency="currency"
           :account-id="currentAccountId || ledger.dashboard?.accountId || ''"
+          :loading="ledger.loading"
           :active-key="currentPositionKey"
           @select="switchPosition"
           @recalculate="handleListRecalculate"
@@ -185,10 +206,10 @@ watch(
   </template>
 
   <template v-else>
-    <nav v-if="activePositions.length" class="m-pos-strip-wrap" aria-label="活动仓位快速切换">
-      <div :class="['m-pos-strip', { 'm-pos-strip--two-rows': activePositions.length > 2 }]">
+    <nav v-if="mobileSwitchPositions.length" class="m-pos-strip-wrap" aria-label="活动仓位快速切换">
+      <div :class="['m-pos-strip', { 'm-pos-strip--two-rows': mobileSwitchPositions.length > 2 }]">
         <button
-          v-for="pos in activePositions"
+          v-for="pos in mobileSwitchPositions"
           :key="`${pos.securityId}|${pos.strategyId}`"
           type="button"
           :class="['m-pos-chip', { 'is-active': isCurrentPosition(pos) }]"

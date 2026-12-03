@@ -56,7 +56,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
     includeClosed.value = !includeClosed.value
   }
 
-  /** 切换是否在首页列表混入已关注的清仓标的。 */
+  /** 切换是否在活动仓位“全部”标签中混入已关注的空仓标的。 */
   const toggleWatchlist = () => {
     showWatchlist.value = !showWatchlist.value
   }

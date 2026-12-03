@@ -47,7 +47,7 @@ const positions = computed(() =>
   mergePositionsWithWatchlist(
     dashboard.value?.positions ?? [],
     projectedWatchlist.value,
-    preferences.showWatchlist,
+    true,
   ),
 )
 const streamStatusText = computed(() => {
@@ -191,14 +191,17 @@ function pickDefaultDetailPosition(list: DashboardPosition[]): DashboardPosition
 /** 当前 URL hash 中指定的个股定位目标。 */
 const hashDetailTarget = computed<DashboardHashTarget | null>(() => parsePositionHash(route.hash))
 
-/** 当前 PC 右栏联动展示的个股持仓对象，优先遵循 URL hash，缺省回退默认排序首项。 */
+/** 当前 PC 右栏联动展示的个股持仓对象，优先遵循 URL hash，缺省按“全部”标签可见范围回退默认排序首项。 */
 const activeDetailPosition = computed<DashboardPosition | null>(() => {
   if (!positions.value.length) return null
   if (hashDetailTarget.value) {
     const matched = findPositionByHash(positions.value, hashDetailTarget.value)
     if (matched) return matched
   }
-  return pickDefaultDetailPosition(positions.value)
+  const defaultCandidates = preferences.showWatchlist
+    ? positions.value
+    : positions.value.filter((item) => !item.isWatchlistOnly)
+  return pickDefaultDetailPosition(defaultCandidates)
 })
 
 const effectiveSelectedKey = computed<string | null>(() =>
@@ -513,7 +516,7 @@ async function toggleCandidateWatchlist(candidate: SecurityCandidate): Promise<v
       }
       ElMessage.success(`已收藏 ${key} 到「${target.accountName || '对应币种账户'}」`)
     } else if (!preferences.showWatchlist) {
-      ElMessage.success(`已收藏 ${key}（开启“显示关注”可在列表查看）`)
+      ElMessage.success(`已收藏 ${key}（可在“关注”标签查看或开启“显示关注”）`)
     } else {
       ElMessage.success(`已收藏 ${key}`)
     }
@@ -676,7 +679,6 @@ onBeforeUnmount(() => {
         <el-tag :type="statusTagType(valuationStatus)">{{ valuationStatusLabel(valuationStatus) }}</el-tag>
         <el-button @click="globalTargetVisible = true">全局止盈设置</el-button>
         <el-button @click="notificationSettingVisible = true">推送设置</el-button>
-        <el-switch v-model="preferences.showWatchlist" active-text="显示关注" />
         <el-switch v-model="preferences.includeClosed" active-text="显示已结清" />
         <el-button type="primary" :loading="manualRefreshing" :disabled="mutationActive" @click="refresh">刷新行情</el-button>
       </div>
@@ -759,6 +761,7 @@ onBeforeUnmount(() => {
     <div class="dashboard-workspace">
       <div class="workspace-positions">
         <ActivePositionList
+          v-model:show-watchlist="preferences.showWatchlist"
           :positions="positions"
           :total-open-positions="dashboard?.summary.totalOpenPositions ?? 0"
           :currency="dashboardCurrency"
@@ -805,7 +808,6 @@ onBeforeUnmount(() => {
       <div class="m-dash-toolbar">
         <el-tag :type="statusTagType(valuationStatus)" size="small">{{ valuationStatusLabel(valuationStatus) }}</el-tag>
         <div class="m-dash-actions">
-          <el-switch v-model="preferences.showWatchlist" size="small" active-text="关注" />
           <el-switch v-model="preferences.includeClosed" size="small" active-text="已结清" />
           <el-button size="small" @click="globalTargetVisible = true">全局止盈</el-button>
           <el-button size="small" @click="notificationSettingVisible = true">推送</el-button>
@@ -914,6 +916,7 @@ onBeforeUnmount(() => {
 
     <div class="m-positions-wrap">
       <ActivePositionList
+        v-model:show-watchlist="preferences.showWatchlist"
         :positions="positions"
         :total-open-positions="dashboard?.summary.totalOpenPositions ?? 0"
         :currency="dashboardCurrency"

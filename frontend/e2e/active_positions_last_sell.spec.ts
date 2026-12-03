@@ -9,8 +9,13 @@ function respondJson(route: Route, body: unknown, status = 200) {
   })
 }
 
+interface MockWorkspaceOptions {
+  /** 可选拦截 `/dashboard` 请求以控制响应时机（例如验证刷新期间不阻断交互）。 */
+  beforeDashboardResponse?: (url: URL) => Promise<void>
+}
+
 /** 构造用于验证上次卖出价、筛选、五维排序和 PC 右栏详情联动的 mock 环境。 */
-async function mockWorkspaceApi(page: Page) {
+async function mockWorkspaceApi(page: Page, options: MockWorkspaceOptions = {}) {
   const adminUser = {
     id: 'admin-1',
     email: 'admin@localhost',
@@ -216,6 +221,9 @@ async function mockWorkspaceApi(page: Page) {
     if (path === '/auth/me') return respondJson(route, { user: adminUser })
     if (path === '/accounts') return respondJson(route, [{ id: 'acc-1', name: 'A股主账户', currency: 'CNY', broker: null }])
     if (path === '/dashboard') {
+      if (options.beforeDashboardResponse) {
+        await options.beforeDashboardResponse(url)
+      }
       const includeClosed = url.searchParams.get('includeClosed') === 'true'
       const returnedPositions = includeClosed ? [...positions, closedPosition] : positions
       return respondJson(route, {
@@ -566,4 +574,109 @@ test('移动端查找股票时可直接收藏且零横向溢出', async ({ page 
   await watchBtn.click()
   await expect(watchBtn).toHaveText('★ 已收藏')
   await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toContainText('SH:600036')
+})
+
+test('显示关注按钮位于活动仓位紧凑旁，仅控制全部标签是否含空仓关注，关注标签始终可见', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockWorkspaceApi(page)
+  await page.goto('/dashboard')
+
+  // 顶栏不再出现“显示关注”开关，开关位于活动仓位标题栏紧凑按钮旁
+  await expect(page.locator('.page-head .toolbar')).not.toContainText('显示关注')
+  const headActions = page.locator('.ap-head-actions')
+  const showWatchBtn = headActions.locator('.ap-watchlist-btn')
+  const compactBtn = headActions.locator('.ap-compact-btn')
+  await expect(showWatchBtn).toBeVisible()
+  await expect(showWatchBtn).toContainText('显示关注')
+  await expect(showWatchBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(compactBtn).toBeVisible()
+
+  // 无关注标的时，“★ 关注”标签仍始终可见
+  const allTab = page.locator('.ap-filter-tab', { hasText: '全部' })
+  const watchTab = page.locator('.ap-filter-tab', { hasText: '关注' })
+  await expect(watchTab).toBeVisible()
+  await expect(watchTab).toContainText('0')
+  await watchTab.click()
+  await expect(page.locator('.ap-empty')).toContainText('暂无关注标的')
+  await allTab.click()
+
+  // 收藏一只空仓标的
+  await page.getByPlaceholder('输入证券代码、名称，例如 600519').fill('600036')
+  await page.getByRole('button', { name: '查找证券' }).click()
+  await page.locator('.security-result-row', { hasText: 'SH:600036' }).locator('.security-watch-btn').click()
+
+  const rows = page.locator('.ap-list .ap-row')
+  await expect(allTab).toContainText('4')
+  await expect(watchTab).toContainText('1')
+  await expect(rows).toHaveCount(4)
+
+  // 关闭“显示关注”：仅影响“全部”标签，“关注”标签仍始终显示且展示该空仓关注标的
+  await showWatchBtn.click()
+  await expect(showWatchBtn).toHaveAttribute('aria-pressed', 'false')
+  await expect(allTab).toContainText('3')
+  await expect(rows).toHaveCount(3)
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toHaveCount(0)
+
+  await expect(watchTab).toBeVisible()
+  await expect(watchTab).toContainText('1')
+  await watchTab.click()
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toHaveCount(1)
+  await expect(page.locator('.ap-list .ap-row.is-watchlist-only')).toContainText('SH:600036')
+
+  // 在关注标签下点击该空仓关注标的仍可联动右侧详情
+  await page.locator('.ap-list .ap-row.is-watchlist-only').click()
+  await expect(page).toHaveURL(/#SH:600036$/)
+
+  // 切回“全部”并重新开启“显示关注”
+  await allTab.click()
+  await expect(rows).toHaveCount(3)
+  await showWatchBtn.click()
+  await expect(showWatchBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(allTab).toContainText('4')
+  await expect(rows).toHaveCount(4)
+})
+
+test('活动仓位刷新数据时全局提示数据刷新中，且不阻断列表操作', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  let releaseManualRefresh = () => {}
+  const manualRefreshGate = new Promise<void>((resolve) => {
+    releaseManualRefresh = resolve
+  })
+
+  await mockWorkspaceApi(page, {
+    beforeDashboardResponse: async (url) => {
+      if (url.searchParams.get('mode') === 'manual') {
+        await manualRefreshGate
+      }
+    },
+  })
+  await page.goto('/dashboard')
+
+  const rows = page.locator('.ap-list .ap-row')
+  await expect(rows).toHaveCount(3)
+  const indicator = page.locator('.global-refresh-indicator')
+  await expect(indicator).toHaveCount(0)
+
+  // 触发手动刷新：全局浮现“数据刷新中”，活动仓位无遮罩且旧数据保持可交互
+  await page.getByRole('button', { name: '刷新行情' }).click()
+  await expect(indicator).toBeVisible()
+  await expect(indicator).toContainText('数据刷新中')
+  await expect(page.locator('.ap-card .el-loading-mask')).toHaveCount(0)
+
+  // 刷新进行中仍可直接切换选中仓位、切换筛选标签与紧凑模式
+  await page.locator('.ap-list .ap-row', { hasText: 'SZ:300750' }).click()
+  await expect(page).toHaveURL(/#SZ:300750$/)
+  await expect(page.locator('.ap-list .ap-row.is-active')).toContainText('SZ:300750')
+
+  await page.locator('.ap-filter-tab', { hasText: '低批盈利' }).click()
+  await expect(rows).toHaveCount(2)
+  await page.locator('.ap-filter-tab', { hasText: '全部' }).click()
+  await expect(rows).toHaveCount(3)
+
+  await page.locator('.ap-compact-btn').click()
+  await expect(page.locator('.ap-card')).toHaveClass(/is-compact/)
+
+  // 放行响应后，全局“数据刷新中”提示消失
+  releaseManualRefresh()
+  await expect(indicator).toHaveCount(0)
 })

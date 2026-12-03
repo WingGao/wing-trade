@@ -151,6 +151,18 @@
       <el-main class="main"><router-view :key="auth.effectiveUserId" /></el-main>
     </el-container>
   </el-container>
+  <transition name="global-refresh-fade">
+    <div
+      v-if="isGlobalRefreshing"
+      class="global-refresh-indicator"
+      :class="{ 'is-mobile': isMobile }"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="global-refresh-spinner" aria-hidden="true" />
+      <span>数据刷新中</span>
+    </div>
+  </transition>
   <CreateAccountDialog v-if="auth.user" v-model="createAccountVisible" :default-currency="createDefaultCurrency" />
   <EditAccountDialog v-if="auth.user" v-model="editAccountVisible" :account="accountsStore.activeAccount" />
 </template>
@@ -193,6 +205,8 @@ const normalizedPath = computed(() => stripActingPrefix(route.path))
 const pageTitle = computed(() => (normalizedPath.value === '/dashboard' ? '总览' : String(route.meta.title ?? '交易账本')))
 /** 当前正在代管的目标用户展示名。 */
 const actingUserLabel = computed(() => auth.actingUser?.displayName || auth.actingUser?.email || '')
+/** 判断全局账务或关注列表快照是否正在刷新，用于展示非阻塞刷新提示。 */
+const isGlobalRefreshing = computed(() => Boolean(auth.user) && !isPublicRoute.value && (ledgerStore.loading || watchlistStore.loading))
 
 /** 构造在当前代管上下文下保留 /u/:userId 前缀的业务导航路径。 */
 function workspacePath(path: string): string {
@@ -331,4 +345,10 @@ onBeforeUnmount(() => {
 .m-acting-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .m-acting-disabled { flex-shrink: 0; padding: 1px 4px; border-radius: 4px; background: #fff1f0; border: 1px solid #ffa39e; color: #cf1322; font-size: 10px; }
 .m-acting-exit { flex-shrink: 0; border: 1px solid #d46b08; background: #fff; color: #ad4e00; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.global-refresh-indicator { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 2000; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; border: 1px solid #bfdbfe; background: rgba(255, 255, 255, 0.94); box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1); backdrop-filter: blur(6px); color: #1d4ed8; font-size: 12px; font-weight: 600; line-height: 1.2; pointer-events: none; user-select: none; white-space: nowrap; }
+.global-refresh-indicator.is-mobile { top: 50px; padding: 4px 10px; font-size: 11px; }
+.global-refresh-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #bfdbfe; border-top-color: #2563eb; animation: global-refresh-spin 0.75s linear infinite; flex-shrink: 0; }
+@keyframes global-refresh-spin { to { transform: rotate(360deg); } }
+.global-refresh-fade-enter-active, .global-refresh-fade-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.global-refresh-fade-enter-from, .global-refresh-fade-leave-to { opacity: 0; transform: translate(-50%, -6px); }
 </style>

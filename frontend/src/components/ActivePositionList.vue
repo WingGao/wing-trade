@@ -27,12 +27,14 @@ const props = withDefaults(defineProps<{
   currency: Currency | null
   accountId?: string
   loading?: boolean
+  showWatchlist?: boolean
   activeKey?: string | null
   pendingScopes?: PositionRefreshScope[]
   unlistedScopes?: PositionRefreshScope[]
 }>(), {
   accountId: '',
   loading: false,
+  showWatchlist: true,
   activeKey: null,
   pendingScopes: () => [],
   unlistedScopes: () => [],
@@ -41,6 +43,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'select', position: DashboardPosition): void
   (e: 'recalculate', scope: PositionRefreshScope): void
+  (e: 'update:showWatchlist', value: boolean): void
 }>()
 
 const filterTab = ref<PositionFilterTab>('all')
@@ -122,20 +125,22 @@ function isLossPosition(position: DashboardPosition): boolean {
   return pnl !== null && pnl < 0
 }
 
-/** 计算四个筛选标签的数量角标，始终基于账户全量活动持仓。 */
+/** 计算五个筛选标签的数量角标：“全部”受“显示关注”开关控制，“关注”始终统计全量已关注标的。 */
 const filterCounts = computed(() => {
+  let all = 0
   let watchlist = 0
   let lowestProfit = 0
   let belowLastSell = 0
   let loss = 0
   for (const pos of props.positions) {
+    if (props.showWatchlist || !pos.isWatchlistOnly) all += 1
     if (pos.isWatchlist) watchlist += 1
     if (isLowestProfit(pos)) lowestProfit += 1
     if (isBelowLastSell(pos)) belowLastSell += 1
     if (isLossPosition(pos)) loss += 1
   }
   return {
-    all: props.positions.length,
+    all,
     watchlist,
     lowestProfit,
     belowLastSell,
@@ -175,6 +180,11 @@ function sortArrow(field: PositionSortField): string {
   return sortOrder.value === 'descending' ? '↓' : '↑'
 }
 
+/** 切换“全部”标签中是否包含空仓关注标的。 */
+function toggleShowWatchlist(): void {
+  emit('update:showWatchlist', !props.showWatchlist)
+}
+
 /** 切换标准与紧凑行高视图。 */
 function toggleCompactMode(): void {
   compactMode.value = !compactMode.value
@@ -184,6 +194,7 @@ function toggleCompactMode(): void {
 const visiblePositions = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   const filtered = props.positions.filter((pos) => {
+    if (filterTab.value === 'all' && !props.showWatchlist && pos.isWatchlistOnly) return false
     if (filterTab.value === 'watchlist' && !pos.isWatchlist) return false
     if (filterTab.value === 'lowestProfit' && !isLowestProfit(pos)) return false
     if (filterTab.value === 'belowLastSell' && !isBelowLastSell(pos)) return false
@@ -204,6 +215,15 @@ const visiblePositions = computed(() => {
     if (rightVal === null) return -1
     return (leftVal - rightVal) * direction
   })
+})
+
+/** 根据当前加载状态、筛选标签与搜索条件生成空态提示文案。 */
+const emptyMessage = computed(() => {
+  if (props.loading && !props.positions.length) return '正在加载持仓数据...'
+  if (keyword.value.trim()) return '当前筛选或搜索条件下暂无匹配持仓'
+  if (filterTab.value === 'watchlist') return '暂无关注标的'
+  if (filterTab.value !== 'all') return '当前筛选或搜索条件下暂无匹配持仓'
+  return '暂无持仓'
 })
 
 /** 返回需要展示在现价旁的异常/特殊报价状态徽标文案，正常实时行情返回空串。 */
@@ -260,7 +280,7 @@ defineExpose({
 </script>
 
 <template>
-  <section :class="['ap-card', { 'is-compact': compactMode }]" v-loading="loading" aria-label="活动仓位">
+  <section :class="['ap-card', { 'is-compact': compactMode }]" :aria-busy="loading" aria-label="活动仓位">
     <div class="ap-head">
       <div class="ap-head-title">
         <strong>活动仓位</strong>
@@ -269,6 +289,16 @@ defineExpose({
         </span>
       </div>
       <div class="ap-head-actions">
+        <button
+          type="button"
+          :class="['ap-watchlist-btn', { 'is-active': showWatchlist }]"
+          :aria-pressed="showWatchlist"
+          title="控制“全部”标签中是否包含空仓关注标的"
+          @click="toggleShowWatchlist"
+        >
+          <span class="ap-watchlist-icon" aria-hidden="true">{{ showWatchlist ? '★' : '☆' }}</span>
+          <span>显示关注</span>
+        </button>
         <button
           type="button"
           :class="['ap-compact-btn', { 'is-active': compactMode }]"
@@ -293,7 +323,6 @@ defineExpose({
           全部 <span class="ap-tab-count num">{{ filterCounts.all }}</span>
         </button>
         <button
-          v-if="filterCounts.watchlist > 0"
           type="button"
           role="tab"
           :aria-selected="filterTab === 'watchlist'"
@@ -588,7 +617,7 @@ defineExpose({
     </div>
 
     <div v-else class="ap-empty">
-      {{ positions.length ? '当前筛选或搜索条件下暂无匹配持仓' : '暂无持仓' }}
+      {{ emptyMessage }}
     </div>
   </section>
 </template>
@@ -707,6 +736,7 @@ defineExpose({
   flex-shrink: 0;
 }
 
+.ap-watchlist-btn,
 .ap-compact-btn {
   display: inline-flex;
   align-items: center;
@@ -723,8 +753,15 @@ defineExpose({
   white-space: nowrap;
 }
 
+.ap-watchlist-btn:hover,
 .ap-compact-btn:hover {
   background: #f1f5f9;
+}
+
+.ap-watchlist-btn.is-active {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #b45309;
 }
 
 .ap-compact-btn.is-active {
@@ -733,6 +770,7 @@ defineExpose({
   color: #2563eb;
 }
 
+.ap-watchlist-icon,
 .ap-compact-icon {
   font-size: 12px;
   line-height: 1;
@@ -1157,11 +1195,12 @@ defineExpose({
     font-size: 11px;
   }
 
+  .ap-watchlist-btn,
   .ap-compact-btn {
     height: 24px;
     padding: 0 6px;
     font-size: 11px;
-    gap: 4px;
+    gap: 3px;
   }
 
   .ap-controls {
