@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/portfolio-batch-contracts.md", "reason": "持仓批次、卖出匹配与派生重建契约"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "后端 API 错误码与事务边界"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端 Decimal 精度与配对质量规范"}
+{"file": ".trellis/spec/backend/admin-acting-context.md", "reason": "管理员跨用户代管上下文契约"}
+{"file": ".trellis/spec/frontend/mobile-high-density.md", "reason": "移动端弹窗与零横向溢出规范"}
