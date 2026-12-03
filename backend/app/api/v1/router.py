@@ -41,6 +41,7 @@ from app.api.schemas.strategy_plan import (
 )
 from app.api.schemas.target import ProfitSettingWrite, ProfitTargetCreate, ProfitTargetPatch
 from app.api.schemas.trade import (
+    AccountTradeImportRequest,
     BuyTradeRequest,
     MatchRequestRead,
     SellPreviewRequest,
@@ -1069,6 +1070,79 @@ def import_trades(
             "importedCount": len(result.trades),
             "buyCount": result.buy_count,
             "sellCount": result.sell_count,
+            "trades": [trade_data(trade) for trade in result.trades],
+        }
+    except Exception:
+        finish_write(session, False)
+        raise
+
+
+def _account_import_external_lookup():
+    """在非 mock 行情环境下返回外部证券查名函数，供账户级导入自动识别新标的。"""
+    if settings.quote_provider == "mock":
+        return None
+    return market_security_info_provider.search
+
+
+@router.post("/accounts/{account_id}/trades/import/preview")
+def preview_import_account_trades(
+    account_id: str,
+    payload: AccountTradeImportRequest,
+    effective_user: User = Depends(get_effective_user),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """只读试算账户级跨多标的 CSV 批量导入，返回标的识别、自动费率、卖出配对与行级错误。"""
+    resolved_account_id = resolve_account(session, account_id, user_id=effective_user.id)
+    strategy_id = resolve_readonly_strategy_id(session, resolved_account_id, payload.strategy_id)
+    account = session.get(Account, resolved_account_id)
+    if account is None:
+        raise EntityNotFoundError(
+            "account was not found", details={"account_id": resolved_account_id}
+        )
+    return TradeImportService(session).preview_account(
+        account=account,
+        strategy_id=strategy_id,
+        payload=payload,
+        external_lookup=_account_import_external_lookup(),
+    )
+
+
+@router.post("/accounts/{account_id}/trades/import", status_code=status.HTTP_201_CREATED)
+def import_account_trades(
+    account_id: str,
+    payload: AccountTradeImportRequest,
+    effective_user: User = Depends(get_effective_user),
+    actor: str = Depends(request_actor),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """在单一写事务中自动建档缺失证券并原子导入账户级跨多标的批量交易流水。"""
+    begin_write(session)
+    try:
+        resolved_account_id = resolve_account(session, account_id, user_id=effective_user.id)
+        resolved_strategy_id = resolve_strategy(session, resolved_account_id, payload.strategy_id)
+        account = session.get(Account, resolved_account_id)
+        if account is None:
+            raise EntityNotFoundError(
+                "account was not found", details={"account_id": resolved_account_id}
+            )
+        result = TradeImportService(session, actor=actor).commit_account(
+            account=account,
+            strategy_id=resolved_strategy_id,
+            payload=payload,
+            external_lookup=_account_import_external_lookup(),
+        )
+        finish_write(session, True)
+        _notify_quote_hub_scope(session)
+        return {
+            "importBatchId": result.import_batch_id,
+            "accountId": result.account_id,
+            "strategyId": result.strategy_id,
+            "matchingMethod": result.matching_method.value,
+            "securityCount": result.security_count,
+            "importedCount": len(result.trades),
+            "buyCount": result.buy_count,
+            "sellCount": result.sell_count,
+            "createdSecurities": [security_data(sec) for sec in result.created_securities],
             "trades": [trade_data(trade) for trade in result.trades],
         }
     except Exception:

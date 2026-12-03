@@ -1,7 +1,10 @@
 import { expect, test } from '@playwright/test'
 import {
+  ACCOUNT_TRADE_CSV_HEADER_LINE,
   TRADE_CSV_HEADER_LINE,
+  buildSampleAccountTradeCsv,
   buildSampleTradeCsv,
+  parseAccountTradeCsv,
   parseRawCsvLines,
   parseTradeCsv,
   parseTradeCsvDateTime,
@@ -124,5 +127,58 @@ test.describe('tradeCsv 解析与模板工具单元测试', () => {
     const fundSample = buildSampleTradeCsv({ isFund: true, isUS: false })
     expect(parseTradeCsv(fundSample, { allowDecimalQty: true }).errors).toEqual([])
     expect(parseTradeCsv(fundSample, { allowDecimalQty: true }).rows).toHaveLength(3)
+  })
+
+  test('账户级 CSV 解析支持多标的、可选市场/名称列、基金小数与显式 A 股整数预检', () => {
+    const csv = [
+      'symbol,market,security_name,executed_at,side,price,qty,commission,memo',
+      '600519,SH,贵州茅台,2026-01-05 10:00:00,买入,1500,100,,首批建仓',
+      'OF:005827,,易方达蓝筹,2026-01-06 15:00:00,买入,1.85,540.54,0,场外基金小数份额',
+      'AAPL,US,,2026-01-07 22:30:00,SELL,190.5,2.5,,美股碎股',
+    ].join('\n')
+
+    const parsed = parseAccountTradeCsv(csv)
+    expect(parsed.errors).toEqual([])
+    expect(parsed.rows).toHaveLength(3)
+    expect(parsed.rows[0]).toMatchObject({
+      rowNumber: 2,
+      symbol: '600519',
+      market: 'SH',
+      securityName: '贵州茅台',
+      side: 'BUY',
+      qty: '100',
+      commission: null,
+    })
+    expect(parsed.rows[1]).toMatchObject({
+      rowNumber: 3,
+      symbol: 'OF:005827',
+      market: null,
+      securityName: '易方达蓝筹',
+      qty: '540.54',
+      commission: '0',
+    })
+    expect(parsed.rows[2]).toMatchObject({
+      rowNumber: 4,
+      symbol: 'AAPL',
+      market: 'US',
+      side: 'SELL',
+      qty: '2.5',
+    })
+
+    // 缺少证券代码表头或显式 SH/SZ 市场传入小数股数时精准报错
+    const missingSymbol = parseAccountTradeCsv('成交时间,买卖方向,成交价格,成交数量\n2026-01-05,买入,10,100')
+    expect(missingSymbol.errors).toHaveLength(1)
+    expect(missingSymbol.errors[0].message).toContain('证券代码')
+
+    const cnDecimal = parseAccountTradeCsv(
+      `${ACCOUNT_TRADE_CSV_HEADER_LINE}\nSH:600519,2026-01-05 10:00:00,买入,1500,100.5,非法小数`,
+    )
+    expect(cnDecimal.errors).toHaveLength(1)
+    expect(cnDecimal.errors[0].rowNumber).toBe(2)
+    expect(cnDecimal.errors[0].message).toContain('正整数')
+
+    // 账户级 CNY / USD 示例均能零错误自解析
+    expect(parseAccountTradeCsv(buildSampleAccountTradeCsv({ currency: 'CNY' })).errors).toEqual([])
+    expect(parseAccountTradeCsv(buildSampleAccountTradeCsv({ currency: 'USD' })).errors).toEqual([])
   })
 })

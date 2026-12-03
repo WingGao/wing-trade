@@ -4,11 +4,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api/client'
 import type { Security, Trade } from '../api/types'
 import { useAccountsStore } from '../stores/accounts'
+import { useLedgerStore } from '../stores/ledger'
 import { formatDateTime, formatMoney, formatQuantity, isFundSecurity, priceDigits, quantityUnit } from '../utils/format'
 import { useViewport } from '../utils/viewport'
+import AccountTradeCsvImportDialog from '../components/AccountTradeCsvImportDialog.vue'
 import EditTradeDialog from '../components/EditTradeDialog.vue'
 const { isMobile } = useViewport()
 const accountsStore = useAccountsStore()
+const ledgerStore = useLedgerStore()
 const trades = ref<Trade[]>([])
 const securities = ref<Security[]>([])
 const loading = ref(false)
@@ -17,6 +20,7 @@ const accountFilter = ref<string>('__ACTIVE__')
 const error = ref('')
 const editingTrade = ref<Trade | null>(null)
 const editVisible = ref(false)
+const importVisible = ref(false)
 let alive = true
 let loadGeneration = 0
 const securityMap = computed(() => new Map(securities.value.map((security) => [security.id, security])))
@@ -25,6 +29,9 @@ const effectiveAccountId = computed<string | undefined>(() => {
   if (accountFilter.value === '__ACTIVE__') return accountsStore.activeAccountId || undefined
   return accountFilter.value || undefined
 })
+const importDefaultAccountId = computed<string>(() => (
+  effectiveAccountId.value || accountsStore.activeAccountId || accountsStore.accounts[0]?.id || ''
+))
 const filtered = computed(() => trades.value.filter((trade) => !side.value || trade.side === side.value).sort((a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime() || b.id.localeCompare(a.id)))
 
 /** 返回流水对应的证券特征对象，用于基金份额与美股碎股格式化。 */
@@ -82,6 +89,25 @@ async function reloadAfterEdit() {
   if (!await load() && alive) ElMessage.warning('交易已保存，流水列表读取失败，请重新加载页面')
 }
 
+/** 打开账户级 CSV 批量导入弹窗。 */
+function openImportDialog(): void {
+  importVisible.value = true
+}
+
+/** 账户级导入成功后失效首页估值缓存并刷新当前流水列表。 */
+async function handleImportSaved(importedAccountId: string): Promise<void> {
+  ledgerStore.invalidateDashboard()
+  if (
+    accountFilter.value !== '__ALL__'
+    && effectiveAccountId.value
+    && effectiveAccountId.value !== importedAccountId
+  ) {
+    accountFilter.value = importedAccountId
+    return
+  }
+  if (!await load() && alive) ElMessage.warning('流水已导入，列表刷新失败，请手动刷新页面')
+}
+
 /** 保留撤销原因确认并明确展示接口失败，成功后重载流水。 */
 async function voidTrade(trade: Trade) {
   let reason: string
@@ -104,6 +130,7 @@ onBeforeUnmount(() => { alive = false; loadGeneration += 1 })
           <el-option v-for="account in accountsStore.accounts" :key="account.id" :label="`${account.name} (${account.currency})`" :value="account.id" />
         </el-select>
         <el-select v-model="side" clearable placeholder="全部方向" style="width:130px"><el-option label="买入" value="BUY" /><el-option label="卖出" value="SELL" /></el-select>
+        <el-button type="primary" :disabled="!accountsStore.accounts.length" @click="openImportDialog">导入流水</el-button>
       </div>
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" class="status-alert" />
@@ -112,17 +139,18 @@ onBeforeUnmount(() => { alive = false; loadGeneration += 1 })
   <template v-else>
     <el-alert v-if="error" :title="error" type="error" :closable="false" class="status-alert" />
     <section class="m-section" v-loading="loading">
-      <div class="m-section-head">
+      <div class="m-section-head m-trades-head">
         <span>交易流水 <span class="m-section-sub">{{ filtered.length }} 条</span></span>
-        <div style="display:flex;gap:6px;align-items:center">
-          <el-select v-model="accountFilter" size="small" style="width:105px">
+        <div class="m-trades-controls">
+          <el-select v-model="accountFilter" size="small" style="width:94px">
             <el-option label="当前账户" value="__ACTIVE__" />
             <el-option label="全部账户" value="__ALL__" />
           </el-select>
-          <el-select v-model="side" clearable size="small" placeholder="方向" style="width:86px">
+          <el-select v-model="side" clearable size="small" placeholder="方向" style="width:74px">
             <el-option label="买入" value="BUY" />
             <el-option label="卖出" value="SELL" />
           </el-select>
+          <el-button type="primary" size="small" :disabled="!accountsStore.accounts.length" @click="openImportDialog">导入</el-button>
         </div>
       </div>
       <div v-if="filtered.length" class="m-trade-list">
@@ -151,8 +179,11 @@ onBeforeUnmount(() => { alive = false; loadGeneration += 1 })
     </section>
   </template>
   <EditTradeDialog v-model="editVisible" :trade="editingTrade" :security-label="editingTrade ? `${securityLabel(editingTrade).code} ${securityLabel(editingTrade).name}` : ''" @saved="reloadAfterEdit" />
+  <AccountTradeCsvImportDialog v-model="importVisible" :default-account-id="importDefaultAccountId" @saved="handleImportSaved" />
 </template>
 <style scoped>
+.m-trades-head { flex-wrap: wrap; row-gap: 6px; }
+.m-trades-controls { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
 .m-trade-list { display: flex; flex-direction: column; }
 .m-trade-item { padding: 8px 10px; border-bottom: 1px solid #edf0f5; }
 .m-trade-item:last-child { border-bottom: 0; }

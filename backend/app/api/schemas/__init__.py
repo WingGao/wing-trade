@@ -18,6 +18,8 @@ from .security import (
 )
 from .target import ProfitTargetCreate, ProfitTargetPatch, ProfitTargetRead
 from .trade import (
+    AccountTradeImportRequest,
+    AccountTradeImportRowInput,
     BuyTradeRequest,
     SellPreviewRequest,
     SellTradeRequest,
@@ -28,6 +30,8 @@ from .trade import (
 )
 
 __all__ = [
+    "AccountTradeImportRequest",
+    "AccountTradeImportRowInput",
     "AnalyticsSummaryRead",
     "AccountCreate",
     "AccountRead",

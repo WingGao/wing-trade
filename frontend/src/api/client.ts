@@ -1,4 +1,4 @@
-import type { Account, AnalyticsSummary, ApiError, AuthMeRead, AuthUser, ClearSecurityTradesRead, DashboardMode, DashboardRead, IntradayRead, InviteUserRead, LotsRead, Position, ProfitSetting, ProfitTarget, Quote, RecalculationRead, RemoteChartPeriod, RequestCodeRead, Security, SecurityCandidate, SecurityChartRead, SellPreview, StrategyImportMode, StrategyRow, StrategyRowInput, StrategyRowUpdate, Trade, TradeImportCommitRead, TradeImportPreviewRead, TradeImportRequestPayload, TradeUpdate, TradeUpdateRead, WatchlistItem, WatchlistUpdatePayload, WatchlistUpsertPayload, WeComNotificationSetting, WeComNotificationTestResult, WeComNotificationUpdate } from './types'
+import type { Account, AccountTradeImportCommitRead, AccountTradeImportPreviewRead, AccountTradeImportRequestPayload, AnalyticsSummary, ApiError, AuthMeRead, AuthUser, ClearSecurityTradesRead, DashboardMode, DashboardRead, IntradayRead, InviteUserRead, LotsRead, Position, ProfitSetting, ProfitTarget, Quote, RecalculationRead, RemoteChartPeriod, RequestCodeRead, Security, SecurityCandidate, SecurityChartRead, SellPreview, StrategyImportMode, StrategyRow, StrategyRowInput, StrategyRowUpdate, Trade, TradeImportCommitRead, TradeImportPreviewRead, TradeImportRequestPayload, TradeUpdate, TradeUpdateRead, WatchlistItem, WatchlistUpdatePayload, WatchlistUpsertPayload, WeComNotificationSetting, WeComNotificationTestResult, WeComNotificationUpdate } from './types'
 
 const base = import.meta.env.VITE_API_BASE ?? '/api/v1'
 
@@ -114,6 +114,12 @@ export const api = {
   /** 在单一写事务中原子提交个股 CSV 批量导入交易。 */
   importTrades: (securityId: string, payload: TradeImportRequestPayload) =>
     request<TradeImportCommitRead>(`/securities/${securityId}/trades/import`, { method: 'POST', body: JSON.stringify(payload) }),
+  /** 只读试算账户级（跨多标的）CSV 交易流水批量导入，绝不写库。 */
+  previewImportAccountTrades: (accountId: string, payload: AccountTradeImportRequestPayload) =>
+    request<AccountTradeImportPreviewRead>(`/accounts/${accountId}/trades/import/preview`, { method: 'POST', body: JSON.stringify(payload) }),
+  /** 在单一写事务中自动建档缺失证券并原子提交账户级批量交易流水。 */
+  importAccountTrades: (accountId: string, payload: AccountTradeImportRequestPayload) =>
+    request<AccountTradeImportCommitRead>(`/accounts/${accountId}/trades/import`, { method: 'POST', body: JSON.stringify(payload) }),
   /** 清空指定账户、标的与策略下的全部交易流水、持仓批次、配对与周期。 */
   clearSecurityTrades: (securityId: string, accountId?: string, strategyId?: string, reason?: string) =>
     request<ClearSecurityTradesRead>(`/securities/${securityId}/trades?${query({ accountId, strategyId, reason })}`, { method: 'DELETE' }),

@@ -92,6 +92,38 @@ class TradeImportRequest(APIModel):
         return self
 
 
+class AccountTradeImportRowInput(TradeImportRowInput):
+    """账户级（跨多标的）CSV 交易导入的单行结构化输入。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str = Field(min_length=1, max_length=64)
+    market: str | None = Field(default=None, max_length=16)
+    security_name: str | None = Field(default=None, max_length=120)
+
+
+class AccountTradeImportRequest(APIModel):
+    """账户级交易流水 CSV 批量导入的预览与提交请求体。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    strategy_id: str | None = None
+    matching_method: MatchingMethod = MatchingMethod.LOWEST_PRICE
+    rows: list[AccountTradeImportRowInput] = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_matching_method(self) -> AccountTradeImportRequest:
+        """限制账户级批量导入仅使用最低优先或最高优先匹配策略。"""
+        if self.matching_method not in {
+            MatchingMethod.LOWEST_PRICE,
+            MatchingMethod.HIGHEST_PRICE,
+        }:
+            raise ValueError(
+                "导入匹配策略仅支持 LOWEST_PRICE（最低优先）或 HIGHEST_PRICE（最高优先）"
+            )
+        return self
+
+
 class TradeUpdateRequest(APIModel):
     """仅接收可更正的成交字段，省略与显式空值具有不同语义。"""
 

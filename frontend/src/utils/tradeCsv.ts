@@ -1,4 +1,4 @@
-import type { TradeImportRowPayload } from '../api/types'
+import type { AccountTradeImportRowPayload, Currency, TradeImportRowPayload } from '../api/types'
 
 /** 默认展示和模板下载使用的标准必填 + 备注表头行。 */
 export const TRADE_CSV_HEADER_LINE = '成交时间,买卖方向,成交价格,成交数量,备注'
@@ -12,6 +12,32 @@ export const TRADE_CSV_OPTIONAL_HEADERS = ['备注', '佣金', '印花税', '过
 /** 最大允许单次导入行数，与后端 schema 限制保持一致。 */
 export const MAX_TRADE_CSV_ROWS = 500
 
+/** 账户级 CSV 导入标准表头行（含证券代码必填列及备注）。 */
+export const ACCOUNT_TRADE_CSV_HEADER_LINE = '证券代码,成交时间,买卖方向,成交价格,成交数量,备注'
+
+/** 账户级 CSV 导入必填列名（中文标准名）。 */
+export const ACCOUNT_TRADE_CSV_REQUIRED_HEADERS = [
+  '证券代码',
+  '成交时间',
+  '买卖方向',
+  '成交价格',
+  '成交数量',
+] as const
+
+/** 账户级 CSV 导入可选列名（中文标准名）。 */
+export const ACCOUNT_TRADE_CSV_OPTIONAL_HEADERS = [
+  '市场',
+  '证券名称',
+  '备注',
+  '佣金',
+  '印花税',
+  '过户费',
+  '其他费用',
+] as const
+
+/** 账户级 CSV 单次导入最大行数，与后端 AccountTradeImportRequest 保持一致。 */
+export const MAX_ACCOUNT_TRADE_CSV_ROWS = 2000
+
 export interface TradeCsvParseError {
   rowNumber: number
   message: string
@@ -23,7 +49,16 @@ export interface ParsedTradeCsvResult {
   detectedHeaders: string[]
 }
 
+export interface ParsedAccountTradeCsvResult {
+  rows: AccountTradeImportRowPayload[]
+  errors: TradeCsvParseError[]
+  detectedHeaders: string[]
+}
+
 type CanonicalColumnKey =
+  | 'symbol'
+  | 'market'
+  | 'securityName'
   | 'executedAt'
   | 'side'
   | 'price'
@@ -35,6 +70,30 @@ type CanonicalColumnKey =
   | 'otherFee'
 
 const HEADER_ALIAS_MAP: Record<string, CanonicalColumnKey> = {
+  // 证券代码（账户级必填）
+  证券代码: 'symbol',
+  股票代码: 'symbol',
+  基金代码: 'symbol',
+  标的代码: 'symbol',
+  代码: 'symbol',
+  symbol: 'symbol',
+  code: 'symbol',
+  ticker: 'symbol',
+  // 市场（账户级可选）
+  市场: 'market',
+  交易所: 'market',
+  交易市场: 'market',
+  market: 'market',
+  exchange: 'market',
+  // 证券名称（账户级可选）
+  证券名称: 'securityName',
+  股票名称: 'securityName',
+  基金名称: 'securityName',
+  标的名称: 'securityName',
+  名称: 'securityName',
+  name: 'securityName',
+  security_name: 'securityName',
+  securityname: 'securityName',
   // 成交时间
   成交时间: 'executedAt',
   时间: 'executedAt',
@@ -457,6 +516,210 @@ export function downloadTradeCsvTemplate(symbol: string, content: string): void 
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = `${safeSymbol}_trades_template.csv`
+  document.body.appendChild(anchor)
+  anchor.click()
+  document.body.removeChild(anchor)
+  URL.revokeObjectURL(url)
+}
+
+const EXPLICIT_CN_STOCK_MARKETS = new Set(['SH', 'SZ', 'BJ', 'SS'])
+
+/** 从证券代码前缀/后缀或显式市场列提取明确的市场标识，用于前端整数股数预检。 */
+function extractExplicitMarket(rawSymbol: string, rawMarket: string): string | null {
+  const cleanedMarket = rawMarket.trim().toUpperCase()
+  if (cleanedMarket) return cleanedMarket
+  const upper = rawSymbol.trim().toUpperCase()
+  if (upper.includes(':')) {
+    return upper.split(':', 1)[0].trim() || null
+  }
+  const dotIdx = upper.lastIndexOf('.')
+  if (dotIdx > 0) {
+    const suffix = upper.slice(dotIdx + 1).trim()
+    if (['SH', 'SZ', 'BJ', 'OF', 'US', 'SS'].includes(suffix)) return suffix
+  }
+  return null
+}
+
+/**
+ * 解析账户级（跨多标的）交易流水 CSV 文本，校验表头、证券代码、日期时间、方向、
+ * 价格、数量与可选市场/名称/费用字段，返回可直接提交给后端试算预览与导入接口的结构化行。
+ */
+export function parseAccountTradeCsv(rawText: string): ParsedAccountTradeCsvResult {
+  const rawRows = parseRawCsvLines(rawText)
+  if (rawRows.length === 0) {
+    return { rows: [], errors: [], detectedHeaders: [] }
+  }
+
+  const headerRow = rawRows[0]
+  const detectedHeaders = headerRow.cells.map((cell) => cell.trim())
+  const columnIndex = new Map<CanonicalColumnKey, number>()
+  headerRow.cells.forEach((cell, idx) => {
+    const key = HEADER_ALIAS_MAP[normalizeHeaderKey(cell)]
+    if (key && !columnIndex.has(key)) {
+      columnIndex.set(key, idx)
+    }
+  })
+
+  const missingLabels: string[] = []
+  if (!columnIndex.has('symbol')) missingLabels.push('证券代码')
+  if (!columnIndex.has('executedAt')) missingLabels.push('成交时间')
+  if (!columnIndex.has('side')) missingLabels.push('买卖方向')
+  if (!columnIndex.has('price')) missingLabels.push('成交价格')
+  if (!columnIndex.has('qty')) missingLabels.push('成交数量')
+
+  if (missingLabels.length > 0) {
+    return {
+      rows: [],
+      detectedHeaders,
+      errors: [
+        {
+          rowNumber: headerRow.rowNumber,
+          message: `第 ${headerRow.rowNumber} 行表头缺少必填列：${missingLabels.join('、')}（标准表头：${ACCOUNT_TRADE_CSV_HEADER_LINE}）`,
+        },
+      ],
+    }
+  }
+
+  const dataRows = rawRows.slice(1)
+  if (dataRows.length === 0) {
+    return {
+      rows: [],
+      detectedHeaders,
+      errors: [{ rowNumber: headerRow.rowNumber, message: '表头下方暂无交易数据行' }],
+    }
+  }
+
+  const errors: TradeCsvParseError[] = []
+  if (dataRows.length > MAX_ACCOUNT_TRADE_CSV_ROWS) {
+    errors.push({
+      rowNumber: dataRows[MAX_ACCOUNT_TRADE_CSV_ROWS].rowNumber,
+      message: `账户级单次最多导入 ${MAX_ACCOUNT_TRADE_CSV_ROWS} 笔交易，当前共 ${dataRows.length} 笔，请分批导入`,
+    })
+    return { rows: [], detectedHeaders, errors }
+  }
+
+  const rows: AccountTradeImportRowPayload[] = []
+
+  /** 按列键读取当前数据行的去首尾空白文本。 */
+  const cellOf = (cells: string[], key: CanonicalColumnKey): string => {
+    const idx = columnIndex.get(key)
+    if (idx === undefined || idx >= cells.length) return ''
+    return (cells[idx] ?? '').trim()
+  }
+
+  for (const rawRow of dataRows) {
+    const { rowNumber, cells } = rawRow
+    const rowErrors: string[] = []
+
+    const rawSymbol = cellOf(cells, 'symbol')
+    if (!rawSymbol) {
+      rowErrors.push('证券代码不能为空（示例：600519、SH:600519、OF:005827、US:AAPL）')
+    }
+    const rawMarket = cellOf(cells, 'market')
+    const rawSecurityName = cellOf(cells, 'securityName')
+
+    const rawTime = cellOf(cells, 'executedAt')
+    const executedAt = parseTradeCsvDateTime(rawTime)
+    if (!executedAt) {
+      rowErrors.push(`成交时间「${rawTime || '空'}」格式无效（示例：2026-01-05 10:30:00）`)
+    }
+
+    const rawSide = cellOf(cells, 'side')
+    const side = parseTradeCsvSide(rawSide)
+    if (!side) {
+      rowErrors.push(`买卖方向「${rawSide || '空'}」无效（支持：买入/卖出/BUY/SELL）`)
+    }
+
+    const rawPrice = cellOf(cells, 'price')
+    const price = parseDecimalString(rawPrice, false)
+    if (!price) {
+      rowErrors.push(`成交价格「${rawPrice || '空'}」必须为大于 0 的数字`)
+    }
+
+    const rawQty = cellOf(cells, 'qty')
+    const qty = parseDecimalString(rawQty, false)
+    if (!qty) {
+      rowErrors.push(`成交数量「${rawQty || '空'}」必须为大于 0 的数字`)
+    } else {
+      const explicitMarket = extractExplicitMarket(rawSymbol, rawMarket)
+      if (explicitMarket && EXPLICIT_CN_STOCK_MARKETS.has(explicitMarket) && !isIntegralDecimalString(qty)) {
+        rowErrors.push(`成交数量「${rawQty}」须为正整数（A 股不支持小数股数）`)
+      }
+    }
+
+    const parseOptionalFee = (key: CanonicalColumnKey, label: string): string | null => {
+      const raw = cellOf(cells, key)
+      if (!raw) return null
+      const parsed = parseDecimalString(raw, true)
+      if (parsed === null) {
+        rowErrors.push(`${label}「${raw}」必须为大于等于 0 的数字`)
+        return null
+      }
+      return parsed
+    }
+
+    const commission = parseOptionalFee('commission', '佣金')
+    const stampDuty = parseOptionalFee('stampDuty', '印花税')
+    const transferFee = parseOptionalFee('transferFee', '过户费')
+    const otherFee = parseOptionalFee('otherFee', '其他费用')
+    const memo = cellOf(cells, 'memo') || null
+
+    if (rowErrors.length > 0) {
+      errors.push({
+        rowNumber,
+        message: `第 ${rowNumber} 行：${rowErrors.join('；')}`,
+      })
+      continue
+    }
+
+    rows.push({
+      rowNumber,
+      symbol: rawSymbol.toUpperCase(),
+      market: rawMarket ? rawMarket.toUpperCase() : null,
+      securityName: rawSecurityName || null,
+      executedAt: executedAt!,
+      side: side!,
+      price: price!,
+      qty: qty!,
+      commission,
+      stampDuty,
+      transferFee,
+      otherFee,
+      memo,
+    })
+  }
+
+  return { rows, errors, detectedHeaders }
+}
+
+/** 按账户币种生成跨多标的账户级 CSV 示例文本（包含买卖交替，便于直接试算体验）。 */
+export function buildSampleAccountTradeCsv(options: { currency?: Currency } = {}): string {
+  if (options.currency === 'USD') {
+    return [
+      ACCOUNT_TRADE_CSV_HEADER_LINE,
+      'US:AAPL,2026-01-05 22:30:00,BUY,180.50,10,首批建仓',
+      'US:NVDA,2026-01-06 22:35:00,BUY,125.00,8.5,算力配置',
+      'US:AAPL,2026-01-12 23:00:00,SELL,195.00,4,阶段止盈',
+    ].join('\n')
+  }
+  return [
+    ACCOUNT_TRADE_CSV_HEADER_LINE,
+    'SH:600519,2026-01-05 10:15:00,买入,1500.00,100,首批建仓',
+    'SZ:300750,2026-01-06 10:30:00,买入,210.00,200,新建标的自动建档',
+    'SH:600519,2026-01-12 14:20:00,卖出,1580.00,100,波段止盈（自动算费）',
+    'OF:005827,2026-01-15 15:00:00,买入,1.8500,540.54,场外基金定投',
+  ].join('\n')
+}
+
+/** 触发浏览器下载带 UTF-8 BOM 的账户级 CSV 模板文件，保留中英文账户名且过滤非法路径字符。 */
+export function downloadAccountTradeCsvTemplate(accountName: string, content: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const safeName = accountName.trim().replace(/[\\/:*?"<>|\s]+/g, '_') || 'account'
+  const blob = new Blob([`\uFEFF${content}\n`], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `${safeName}_account_trades_template.csv`
   document.body.appendChild(anchor)
   anchor.click()
   document.body.removeChild(anchor)

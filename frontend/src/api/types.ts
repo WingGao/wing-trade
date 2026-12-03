@@ -558,6 +558,79 @@ export interface TradeImportCommitRead {
   trades: Trade[]
 }
 
+export interface AccountTradeImportRowPayload extends TradeImportRowPayload {
+  symbol: string
+  market?: string | null
+  securityName?: string | null
+}
+
+export interface AccountTradeImportRequestPayload {
+  strategyId?: string
+  matchingMethod: TradeImportMatchingMethod
+  rows: AccountTradeImportRowPayload[]
+}
+
+export interface AccountTradeImportSecuritySummary {
+  securityId: string | null
+  market: string
+  symbol: string
+  name: string
+  securityType: string
+  isNewSecurity: boolean
+  totalCount: number
+  buyCount: number
+  sellCount: number
+  totalFees: string
+  realizedPnl: string
+  endingQty: string
+  errorCount: number
+}
+
+export interface AccountTradeImportPreviewItem extends TradeImportPreviewItem {
+  securityId: string | null
+  market: string
+  symbol: string
+  securityName: string
+  securityType: string
+  isNewSecurity: boolean
+}
+
+export interface AccountTradeImportPreviewSummary {
+  securityCount: number
+  newSecurityCount: number
+  totalCount: number
+  buyCount: number
+  sellCount: number
+  totalFees: string
+  realizedPnl: string
+}
+
+export interface AccountTradeImportPreviewRead {
+  canImport: boolean
+  accountId: string
+  strategyId: string | null
+  currency: Currency
+  matchingMethod: TradeImportMatchingMethod
+  feeAutoApplicable: boolean
+  summary: AccountTradeImportPreviewSummary
+  securities: AccountTradeImportSecuritySummary[]
+  errors: TradeImportPreviewError[]
+  items: AccountTradeImportPreviewItem[]
+}
+
+export interface AccountTradeImportCommitRead {
+  importBatchId: string
+  accountId: string
+  strategyId: string
+  matchingMethod: TradeImportMatchingMethod
+  securityCount: number
+  importedCount: number
+  buyCount: number
+  sellCount: number
+  createdSecurities: Security[]
+  trades: Trade[]
+}
+
 export interface ClearSecurityTradesRead {
   accountId: string
   securityId: string
