@@ -1064,3 +1064,25 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Next Steps
 
 - 在已安装 Playwright Chromium 的环境中运行 e2e/url_account_path.spec.ts 验证浏览器多标签页场景
+
+
+## Session 44: A股图表叠加沪深300指数对比线与相关性指标
+<!-- trellis-session: v=2 fp=fe4fd39181e030d5 -->
+
+**Date**: 2026-12-03
+**Task**: A股图表叠加沪深300指数对比线与相关性指标
+**Branch**: `master`
+
+### Summary
+
+新增白名单受限的沪深300基准分时与多周期K线只读接口（跳过长桥、内存缓存、mock禁网）；前端为A股分时图（同涨跌幅轴）与日/周/月/季K线图（独立隐藏缩放轴）叠加沪深300虚线对比曲线，计算并动态展示可视区收益率皮尔逊相关系数与超额涨跌，提供默认开启的持久化开关与双端适配。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d67becc` | feat: 为A股分时与多周期K线图叠加沪深300基准对比线及相关性指标 |
+
+### Status
+
+[OK] **Completed**
