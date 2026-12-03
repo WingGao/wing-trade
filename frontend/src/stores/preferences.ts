@@ -6,6 +6,7 @@ const MERGE_LOTS_BY_PRICE_STORAGE_KEY = 'wing-trade:mergeLotsByPrice'
 const SHOW_STRATEGY_PERCENT_STORAGE_KEY = 'wing-trade:showStrategyPercent'
 const GRAYSCALE_MODE_STORAGE_KEY = 'wing-trade:grayscaleMode'
 const SHOW_DETAIL_CHART_STORAGE_KEY = 'wing-trade:showDetailChart'
+const SHOW_BENCHMARK_OVERLAY_STORAGE_KEY = 'wing-trade:showBenchmarkOverlay'
 
 /** 将全局黑白模式样式类同步到文档根元素，避免挂在 body 上影响 fixed 定位。 */
 function applyGrayscaleClass(enabled: boolean): void {
@@ -49,6 +50,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
   const showStrategyPercent = ref(readStoredBoolean(SHOW_STRATEGY_PERCENT_STORAGE_KEY, true))
   const grayscaleMode = ref(readStoredBoolean(GRAYSCALE_MODE_STORAGE_KEY, false))
   const showDetailChart = ref(readStoredBoolean(SHOW_DETAIL_CHART_STORAGE_KEY, true))
+  const showBenchmarkOverlay = ref(readStoredBoolean(SHOW_BENCHMARK_OVERLAY_STORAGE_KEY, true))
   const redUp = ref(true)
 
   /** 切换是否显示历史已结清仓位。 */
@@ -81,6 +83,11 @@ export const usePreferencesStore = defineStore('preferences', () => {
     showDetailChart.value = !showDetailChart.value
   }
 
+  /** 切换 A 股图表是否叠加沪深300指数对比线。 */
+  const toggleShowBenchmarkOverlay = () => {
+    showBenchmarkOverlay.value = !showBenchmarkOverlay.value
+  }
+
   watch(showWatchlist, (next) => {
     writeStoredBoolean(SHOW_WATCHLIST_STORAGE_KEY, next)
   })
@@ -106,6 +113,10 @@ export const usePreferencesStore = defineStore('preferences', () => {
     writeStoredBoolean(SHOW_DETAIL_CHART_STORAGE_KEY, next)
   })
 
+  watch(showBenchmarkOverlay, (next) => {
+    writeStoredBoolean(SHOW_BENCHMARK_OVERLAY_STORAGE_KEY, next)
+  })
+
   return {
     includeClosed,
     showWatchlist,
@@ -113,6 +124,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
     showStrategyPercent,
     grayscaleMode,
     showDetailChart,
+    showBenchmarkOverlay,
     redUp,
     toggleClosed,
     toggleWatchlist,
@@ -120,5 +132,6 @@ export const usePreferencesStore = defineStore('preferences', () => {
     toggleShowStrategyPercent,
     toggleGrayscaleMode,
     toggleShowDetailChart,
+    toggleShowBenchmarkOverlay,
   }
 })

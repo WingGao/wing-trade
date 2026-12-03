@@ -311,3 +311,62 @@ return latest_price * remaining_qty - remaining_cost
 
 - 单元测试（`backend/tests/unit/test_chart_data.py`）：覆盖月 K 聚合季 K、JSON 往返精度、休市跨重启 SQLite 零上游命中、交易时段 TTL 与故障降级及长桥季 K 退化聚合。
 - 集成测试（`backend/tests/integration/test_chart_api.py`）：覆盖 `/chart` 接口多周期响应、重启后 SQLite 命中与非法 `period` 422 拦截。
+
+---
+
+## Scenario: 基准指数只读行情通道（沪深300分时与多周期 K 线）
+
+### 1. Scope / Trigger
+
+- 触发条件：修改基准指数白名单、基准分时/K 线接口（`backend/app/api/v1/market.py`）、`IntradayService.read(..., allow_longbridge=False)` 或 `ChartDataService.read_symbol(...)`。
+- 基准指数仅作前端图表对比叠加，绝不写入公共 `securities` 表、`quote_cache` 或 `security_chart_cache`，也不参与账务与止盈计算。
+
+### 2. Signatures
+
+- `GET /api/v1/market/benchmark/intraday?symbol=SH:000300`（需登录态，响应含 `name` 字段并与 `IntradayRead` 同构）
+- `GET /api/v1/market/benchmark/chart?period=day|week|month|quarter&symbol=SH:000300`（需登录态，响应含 `name` 字段并与 `SecurityChartRead` 同构）
+- `SecurityInfoProvider.intraday(symbol, *, allow_longbridge=True)` & `IntradayService.read(symbol, *, allow_longbridge=True)`
+- `ChartDataProvider.fetch_kline(symbol, period, *, allow_longbridge=True)` & `ChartDataService.read_symbol(symbol, period, *, allow_longbridge=True)`
+
+### 3. Contracts
+
+- **白名单受限**：仅接受 `_BENCHMARK_CATALOG` 内代码（当前为 `SH:000300` -> `沪深300`），避免把只读基准接口变成任意证券穿透代理；白名单外代码抛出 `ValidationError` 返回 `422`。
+- **长桥通道隔离**：基准指数调用显式传入 `allow_longbridge=False`，跳过长桥直走东财（分时断连自动回退腾讯），防止因长桥指数权限差异抛错触发 `self._ctx = None` 重置长桥实时连接。
+- **独立内存缓存与零表污染**：基准分时使用独立 `benchmark_intraday_service`（独立锁不与个股分时排队阻塞，2.5s 节流缓存）；基准 K 线调用 `chart_data_service.read_symbol(...)` 复用进程级内存 LRU（休市覆盖最新收盘日零上游请求，盘中按日K 60s / 周月季K 5min TTL），不依赖 `Security` ORM 对象。
+- **`mock` 模式零公网**：`settings.quote_provider == "mock"` 时 `network_enabled=False`，基准分时与 K 线均不发起任何公网请求，返回 `provider="mock"`、`isStale=true` 与空序列。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|---|---|
+| `symbol` 不在 `_BENCHMARK_CATALOG` 白名单 | 返回 `422`（`VALIDATION_ERROR`） |
+| `period` 非 `day\|week\|month\|quarter` | FastAPI 参数校验返回 `422` |
+| `QUOTE_PROVIDER=mock`（`network_enabled=False`） | 返回空点/空 K 线、`provider="mock"`、`isStale=true`，零公网请求 |
+| 上游东财接口超时或失败 | 若内存有历史快照则返回 `isStale=true` 旧数据并进入冷却，否则返回空序列与错误说明，不抛 500 阻断主流程 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：前端连续切换 10 只 A 股详情时，后端 `SH:000300` 仅命中一次上游拉取，其余请求均命中内存缓存且不向 `securities` 表插入 `000300`。
+- Base：开启长桥实时行情源时，查询 `SH:000300` 基准分时/K 线零次触发长桥 SDK 调用。
+- Bad：复用个股 `ChartDataService.read(session, security, period)` 并自动往 `securities` 表创建 `SH:000300`，污染用户证券列表。
+
+### 6. Tests Required
+
+- 单元测试（`backend/tests/unit/test_benchmark_market_data.py`）：覆盖基准 K 线与分时跳过长桥、内存缓存复用与 `network_enabled=False` 零公网请求。
+- 集成测试（`backend/tests/integration/test_chart_api.py::test_benchmark_api_whitelist_cache_and_mock_isolation`）：覆盖基准分时/K 线接口响应、缓存命中、不污染 `securities` 表、白名单 422 拦截及 `mock` 禁网。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```python
+# 错误：未传 allow_longbridge=False，长桥账户无指数权限时会重置全局长桥上下文。
+snapshot = await intraday_service.read("SH:000300")
+```
+
+#### Correct
+
+```python
+# 正确：使用独立基准分时服务并显式跳过长桥通道。
+snapshot = await benchmark_intraday_service.read(canonical, allow_longbridge=False)
+```

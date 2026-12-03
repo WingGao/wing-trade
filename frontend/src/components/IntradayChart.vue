@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { IntradayRead } from '../api/types'
+import type { BenchmarkIntradayRead, IntradayRead } from '../api/types'
+import {
+  CSI300_LABEL,
+  calculateIntradayCorrelation,
+  computeExcessPct,
+  formatCorrelationSummary,
+} from '../utils/benchmark'
 import { formatBeijingAxisTime, formatDecimal, formatMoney, formatSignedPercent, trendClass } from '../utils/format'
 
 type Trend = 'up' | 'down' | 'neutral'
@@ -14,6 +20,20 @@ interface PlotPoint {
   y: number
   timeLabel: string
   priceLabel: string
+  changePctRaw: string | null
+  changePctLabel: string | null
+  changeTrend: Trend
+}
+
+interface BenchmarkPlotPoint {
+  time: string
+  stamp: number
+  price: number
+  rawPrice: string
+  x: number
+  y: number
+  priceLabel: string
+  changePctRaw: string | null
   changePctLabel: string | null
   changeTrend: Trend
 }
@@ -27,9 +47,22 @@ const PLOT_TOP = 23
 const PLOT_BOTTOM = 218
 const PLOT_HEIGHT = PLOT_BOTTOM - PLOT_TOP
 
-const props = defineProps<{ data: IntradayRead | null }>()
+const props = withDefaults(
+  defineProps<{
+    data: IntradayRead | null
+    benchmark?: BenchmarkIntradayRead | null
+    benchmarkLabel?: string
+    showBenchmark?: boolean
+  }>(),
+  {
+    benchmark: null,
+    benchmarkLabel: CSI300_LABEL,
+    showBenchmark: false,
+  },
+)
 const isNavSeries = computed(() => props.data?.seriesKind === 'nav')
 const isEstimatedIntraday = computed(() => props.data?.seriesKind === 'estimated_intraday')
+const effectiveBenchmarkLabel = computed(() => props.benchmark?.name || props.benchmarkLabel || CSI300_LABEL)
 const containerRef = ref<HTMLDivElement | null>(null)
 const svgRef = ref<SVGSVGElement | null>(null)
 const hoverSvgX = ref<number | null>(null)
@@ -44,18 +77,57 @@ function formatTooltipTime(stamp: number): string {
   return formatBeijingAxisTime(stamp, isNavSeries.value ? 'date-full' : 'time')
 }
 
-/** 计算相对基准价的涨跌幅展示文本与涨跌样式。 */
-function formatRelativeChange(price: number, basePrice: number | null): { label: string | null; trend: Trend } {
+/** 计算相对基准价的涨跌幅原始值、展示文本与涨跌样式。 */
+function formatRelativeChange(
+  price: number,
+  basePrice: number | null,
+): { raw: string | null; label: string | null; trend: Trend } {
   if (basePrice === null || !Number.isFinite(basePrice) || basePrice <= 0) {
-    return { label: null, trend: 'neutral' }
+    return { raw: null, label: null, trend: 'neutral' }
   }
   const pct = ((price - basePrice) / basePrice) * 100
-  if (!Number.isFinite(pct)) return { label: null, trend: 'neutral' }
-  const fixed = pct.toFixed(2)
+  if (!Number.isFinite(pct)) return { raw: null, label: null, trend: 'neutral' }
+  const fixed = Math.abs(pct) < 1e-9 ? '0.00' : pct.toFixed(2)
   return {
+    raw: fixed,
     label: formatSignedPercent(fixed),
     trend: trendClass(fixed),
   }
+}
+
+/** 解析基准指数的 0% 参考价：优先取昨收价，缺失时回退至首点点位。 */
+function resolveBenchmarkBasePrice(firstPrice: number): number | null {
+  const prevClose = Number(props.benchmark?.quote?.prevClose)
+  if (Number.isFinite(prevClose) && prevClose > 0) return prevClose
+  return Number.isFinite(firstPrice) && firstPrice > 0 ? firstPrice : null
+}
+
+/** 使用二分查找按时间戳定位距离目标时间最近的基准指数数据点（超出 2 分钟返回 null）。 */
+function findNearestBenchmarkPoint(
+  points: BenchmarkPlotPoint[],
+  targetStamp: number,
+  maxDiffMs = 120_000,
+): BenchmarkPlotPoint | null {
+  if (!points.length) return null
+  let left = 0
+  let right = points.length - 1
+  while (left < right) {
+    const mid = Math.floor((left + right) / 2)
+    if (points[mid]!.stamp < targetStamp) left = mid + 1
+    else right = mid
+  }
+  const candidates = [points[left]!]
+  if (left > 0) candidates.push(points[left - 1]!)
+  let best: BenchmarkPlotPoint | null = null
+  let bestDiff = Number.POSITIVE_INFINITY
+  for (const candidate of candidates) {
+    const diff = Math.abs(candidate.stamp - targetStamp)
+    if (diff < bestDiff) {
+      bestDiff = diff
+      best = candidate
+    }
+  }
+  return best && bestDiff <= maxDiffMs ? best : null
 }
 
 /** 解析 0% 基准价：分时图优先使用昨收价，缺失或净值曲线时回退至首点价格。 */
@@ -138,7 +210,7 @@ function handlePointerLeave(): void {
   hoverSvgX.value = null
 }
 
-/** 仅将真实服务端时序映射为绘图坐标，不生成行情或参与账务计算。 */
+/** 仅将真实服务端时序映射为绘图坐标，并按同涨跌幅比例尺可选叠加沪深300基准曲线。 */
 const plot = computed(() => {
   const points = (props.data?.points ?? [])
     .map((point) => ({ time: point.time, stamp: new Date(point.time).getTime(), price: Number(point.price), rawPrice: point.price }))
@@ -148,17 +220,76 @@ const plot = computed(() => {
   const first = points[0]!
   const last = points[points.length - 1]!
   const basePrice = resolveBasePrice(first.price)
-  const prices = points.map((point) => point.price)
-  const low = basePrice !== null ? Math.min(...prices, basePrice) : Math.min(...prices)
-  const high = basePrice !== null ? Math.max(...prices, basePrice) : Math.max(...prices)
-  const padding = Math.max((high - low) * 0.15, high * 0.0005)
-  const min = low - padding
-  const max = high + padding
   const digits = (isNavSeries.value || isEstimatedIntraday.value) ? 4 : 3
   const currency = props.data?.currency
-  const baselineY = basePrice !== null
-    ? PLOT_BOTTOM - ((basePrice - min) / (max - min)) * PLOT_HEIGHT
-    : null
+  const timeSpan = Math.max(last.stamp - first.stamp, 1)
+
+  const rawBenchPoints = !isNavSeries.value && props.showBenchmark && props.benchmark?.points?.length
+    ? props.benchmark.points
+      .map((point) => ({ time: point.time, stamp: new Date(point.time).getTime(), price: Number(point.price), rawPrice: point.price }))
+      .filter((point) => (
+        Number.isFinite(point.stamp)
+        && Number.isFinite(point.price)
+        && point.price > 0
+        && point.stamp >= first.stamp - 60_000
+        && point.stamp <= last.stamp + 60_000
+      ))
+      .sort((a, b) => a.stamp - b.stamp)
+    : []
+
+  const benchBasePrice = rawBenchPoints.length ? resolveBenchmarkBasePrice(rawBenchPoints[0]!.price) : null
+  const hasBenchmarkOverlay = Boolean(
+    rawBenchPoints.length
+    && basePrice !== null
+    && basePrice > 0
+    && benchBasePrice !== null
+    && benchBasePrice > 0,
+  )
+
+  let minPrice = 0
+  let maxPrice = 0
+  let minRatio = 0
+  let maxRatio = 0
+
+  if (hasBenchmarkOverlay && basePrice !== null && benchBasePrice !== null) {
+    const stockRatios = points.map((pt) => (pt.price - basePrice) / basePrice)
+    const benchRatios = rawBenchPoints.map((pt) => (pt.price - benchBasePrice) / benchBasePrice)
+    const lowRatio = Math.min(0, ...stockRatios, ...benchRatios)
+    const highRatio = Math.max(0, ...stockRatios, ...benchRatios)
+    const paddingRatio = Math.max((highRatio - lowRatio) * 0.15, 0.0005)
+    minRatio = lowRatio - paddingRatio
+    maxRatio = highRatio + paddingRatio
+    minPrice = basePrice * (1 + minRatio)
+    maxPrice = basePrice * (1 + maxRatio)
+  } else {
+    const prices = points.map((point) => point.price)
+    const low = basePrice !== null ? Math.min(...prices, basePrice) : Math.min(...prices)
+    const high = basePrice !== null ? Math.max(...prices, basePrice) : Math.max(...prices)
+    const padding = Math.max((high - low) * 0.15, high * 0.0005)
+    minPrice = low - padding
+    maxPrice = high + padding
+  }
+
+  const ratioSpan = Math.max(maxRatio - minRatio, 1e-9)
+  const priceSpan = Math.max(maxPrice - minPrice, 1e-9)
+  const mapStockY = (price: number): number => {
+    if (hasBenchmarkOverlay && basePrice !== null) {
+      const ratio = (price - basePrice) / basePrice
+      return PLOT_BOTTOM - ((ratio - minRatio) / ratioSpan) * PLOT_HEIGHT
+    }
+    return PLOT_BOTTOM - ((price - minPrice) / priceSpan) * PLOT_HEIGHT
+  }
+  const mapBenchY = (price: number): number => {
+    if (!benchBasePrice) return PLOT_BOTTOM
+    const ratio = (price - benchBasePrice) / benchBasePrice
+    return PLOT_BOTTOM - ((ratio - minRatio) / ratioSpan) * PLOT_HEIGHT
+  }
+  const mapX = (stamp: number): number => {
+    const clamped = Math.min(Math.max(stamp, first.stamp), last.stamp)
+    return PLOT_LEFT + ((clamped - first.stamp) / timeSpan) * PLOT_WIDTH
+  }
+
+  const baselineY = basePrice !== null ? mapStockY(basePrice) : null
   const coordinates: PlotPoint[] = points.map((point) => {
     const change = formatRelativeChange(point.price, basePrice)
     return {
@@ -166,15 +297,35 @@ const plot = computed(() => {
       stamp: point.stamp,
       price: point.price,
       rawPrice: point.rawPrice,
-      x: PLOT_LEFT + ((point.stamp - first.stamp) / Math.max(last.stamp - first.stamp, 1)) * PLOT_WIDTH,
-      y: PLOT_BOTTOM - ((point.price - min) / (max - min)) * PLOT_HEIGHT,
+      x: mapX(point.stamp),
+      y: mapStockY(point.price),
       timeLabel: formatTooltipTime(point.stamp),
       priceLabel: currency ? formatMoney(point.rawPrice, currency, digits) : formatDecimal(point.rawPrice, digits),
+      changePctRaw: change.raw,
       changePctLabel: change.label,
       changeTrend: change.trend,
     }
   })
-  const ticks = [max, (max + min) / 2, min].map((value, index) => {
+
+  const benchmarkCoordinates: BenchmarkPlotPoint[] = hasBenchmarkOverlay
+    ? rawBenchPoints.map((point) => {
+        const change = formatRelativeChange(point.price, benchBasePrice)
+        return {
+          time: point.time,
+          stamp: point.stamp,
+          price: point.price,
+          rawPrice: point.rawPrice,
+          x: mapX(point.stamp),
+          y: mapBenchY(point.price),
+          priceLabel: formatDecimal(point.rawPrice, 2),
+          changePctRaw: change.raw,
+          changePctLabel: change.label,
+          changeTrend: change.trend,
+        }
+      })
+    : []
+
+  const ticks = [maxPrice, (maxPrice + minPrice) / 2, minPrice].map((value, index) => {
     const y = PLOT_TOP + index * (PLOT_HEIGHT / 2)
     const change = formatRelativeChange(value, basePrice)
     const nearBaseline = baselineY !== null && Math.abs(y - baselineY) < 15
@@ -185,9 +336,13 @@ const plot = computed(() => {
       y,
     }
   })
+
   return {
     coordinates,
     line: coordinates.map((point) => `${point.x},${point.y}`).join(' '),
+    benchmarkCoordinates,
+    benchmarkLine: benchmarkCoordinates.map((point) => `${point.x},${point.y}`).join(' '),
+    latestBenchmark: benchmarkCoordinates.length ? benchmarkCoordinates[benchmarkCoordinates.length - 1]! : null,
     baseline: baselineY !== null ? { y: baselineY, label: '0.00%' } : null,
     ticks,
     times: (last.stamp === first.stamp ? [0] : [0, 0.5, 1]).map((ratio) => ({
@@ -203,6 +358,35 @@ const activePoint = computed<PlotPoint | null>(() => {
   return findNearestPoint(plot.value.coordinates, hoverSvgX.value)
 })
 
+/** 与当前悬停个股时间点最接近的基准指数点。 */
+const activeBenchmarkPoint = computed<BenchmarkPlotPoint | null>(() => {
+  if (!activePoint.value || !plot.value?.benchmarkCoordinates.length) return null
+  return findNearestBenchmarkPoint(plot.value.benchmarkCoordinates, activePoint.value.stamp)
+})
+
+/** 悬停时刻个股相对基准的超额涨跌幅（个股涨跌 - 基准涨跌）。 */
+const activeExcess = computed(() => {
+  const raw = computeExcessPct(activePoint.value?.changePctRaw, activeBenchmarkPoint.value?.changePctRaw)
+  return {
+    label: raw !== null ? formatSignedPercent(raw) : null,
+    trend: trendClass(raw),
+  }
+})
+
+/** 计算当日已对齐分钟收益率的皮尔逊相关系数摘要。 */
+const intradayCorrelation = computed(() => {
+  if (!plot.value?.benchmarkCoordinates.length || !props.data?.points?.length || !props.benchmark?.points?.length) {
+    return null
+  }
+  const r = calculateIntradayCorrelation(props.data.points, props.benchmark.points)
+  return formatCorrelationSummary(r)
+})
+
+/** 当前顶部图例展示的基准点（悬停取悬停点，否则取最新点）。 */
+const legendBenchmarkPoint = computed<BenchmarkPlotPoint | null>(() => {
+  return activeBenchmarkPoint.value ?? plot.value?.latestBenchmark ?? null
+})
+
 /** 当前悬浮提示卡片的定位样式。 */
 const tooltipStyle = computed<Record<string, string>>(() => {
   if (!activePoint.value) return {}
@@ -212,6 +396,23 @@ const tooltipStyle = computed<Record<string, string>>(() => {
 
 <template>
   <div ref="containerRef" class="intraday-chart">
+    <div v-if="plot && legendBenchmarkPoint" class="intraday-legend" data-testid="intraday-benchmark-legend">
+      <span class="legend-item"><i class="legend-line stock" />个股</span>
+      <span class="legend-item benchmark">
+        <i class="legend-line bench" />
+        {{ effectiveBenchmarkLabel }} {{ legendBenchmarkPoint.priceLabel }}
+        <span v-if="legendBenchmarkPoint.changePctLabel" :class="['legend-pct', legendBenchmarkPoint.changeTrend]">
+          ({{ legendBenchmarkPoint.changePctLabel }})
+        </span>
+      </span>
+      <span
+        v-if="intradayCorrelation"
+        :class="['legend-corr', `is-${intradayCorrelation.tone}`]"
+        :title="`当日分钟收益率皮尔逊相关系数（${intradayCorrelation.level}）`"
+      >
+        日内相关 r={{ intradayCorrelation.text }}<template v-if="intradayCorrelation.value !== null"> · {{ intradayCorrelation.level }}</template>
+      </span>
+    </div>
     <svg
       v-if="plot"
       ref="svgRef"
@@ -251,11 +452,39 @@ const tooltipStyle = computed<Record<string, string>>(() => {
           class="baseline-label"
         >{{ plot.baseline.label }}</text>
       </g>
+      <polyline
+        v-if="plot.benchmarkLine"
+        class="benchmark-line"
+        data-testid="intraday-benchmark-line"
+        :points="plot.benchmarkLine"
+        fill="none"
+        stroke="#0d9488"
+        stroke-width="1.6"
+        stroke-dasharray="5 3"
+        stroke-linejoin="round"
+        opacity="0.9"
+      />
+      <circle
+        v-if="plot.benchmarkCoordinates.length === 1"
+        :cx="plot.benchmarkCoordinates[0]!.x"
+        :cy="plot.benchmarkCoordinates[0]!.y"
+        r="2.5"
+        fill="#0d9488"
+      />
       <polyline :points="plot.line" fill="none" stroke="#409eff" stroke-width="2" stroke-linejoin="round" />
       <circle v-if="plot.coordinates.length === 1" :cx="plot.coordinates[0]!.x" :cy="plot.coordinates[0]!.y" r="3" fill="#409eff" />
       <g v-if="activePoint" class="crosshair">
         <line :x1="activePoint.x" :x2="activePoint.x" :y1="PLOT_TOP" :y2="PLOT_BOTTOM" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" />
         <line :x1="PLOT_LEFT" :x2="PLOT_RIGHT" :y1="activePoint.y" :y2="activePoint.y" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 3" />
+        <circle
+          v-if="activeBenchmarkPoint"
+          :cx="activeBenchmarkPoint.x"
+          :cy="activeBenchmarkPoint.y"
+          r="3.5"
+          fill="#ffffff"
+          stroke="#0d9488"
+          stroke-width="2"
+        />
         <circle :cx="activePoint.x" :cy="activePoint.y" r="7" fill="rgba(64, 158, 255, 0.2)" />
         <circle :cx="activePoint.x" :cy="activePoint.y" r="4" fill="#409eff" stroke="#ffffff" stroke-width="2" />
       </g>
@@ -275,6 +504,17 @@ const tooltipStyle = computed<Record<string, string>>(() => {
           {{ activePoint.changePctLabel }}
         </span>
       </div>
+      <div v-if="activeBenchmarkPoint" class="chart-tooltip-bench">
+        <span class="chart-tooltip-bench-name">{{ effectiveBenchmarkLabel }}</span>
+        <span class="chart-tooltip-bench-val">{{ activeBenchmarkPoint.priceLabel }}</span>
+        <span v-if="activeBenchmarkPoint.changePctLabel" :class="['chart-tooltip-pct', activeBenchmarkPoint.changeTrend]">
+          {{ activeBenchmarkPoint.changePctLabel }}
+        </span>
+      </div>
+      <div v-if="activeBenchmarkPoint && activeExcess.label" class="chart-tooltip-excess">
+        <span class="chart-tooltip-bench-name">相对大盘</span>
+        <span :class="['chart-tooltip-pct', activeExcess.trend]">{{ activeExcess.label }}</span>
+      </div>
     </div>
     <div v-if="!plot" class="empty">{{ isNavSeries ? '暂无近期净值数据' : '暂无当日分时数据' }}</div>
   </div>
@@ -282,6 +522,45 @@ const tooltipStyle = computed<Record<string, string>>(() => {
 
 <style scoped>
 .intraday-chart { position: relative; min-height: 200px; }
+.intraday-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 4px 0 2px;
+  font-size: 11px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+.legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.legend-item.benchmark { color: #0f766e; font-weight: 600; }
+.legend-line { display: inline-block; width: 14px; height: 0; border-top-width: 2px; }
+.legend-line.stock { border-top-style: solid; border-top-color: #409eff; }
+.legend-line.bench { border-top-style: dashed; border-top-color: #0d9488; }
+.legend-pct.up { color: #e34d3c; }
+.legend-pct.down { color: #199868; }
+.legend-pct.neutral { color: #657287; }
+.legend-corr {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 600;
+}
+.legend-corr.is-positive { background: #ecfdf5; color: #047857; }
+.legend-corr.is-negative { background: #fef2f2; color: #b91c1c; }
+.benchmark-line { pointer-events: none; }
+.chart-tooltip-bench,
+.chart-tooltip-excess {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-tooltip-bench-name { color: #64748b; }
+.chart-tooltip-bench-val { font-weight: 600; color: #0f766e; }
 svg { display: block; width: 100%; max-height: 300px; cursor: crosshair; user-select: none; }
 text { fill: #8290a3; font-size: 12px; font-family: inherit; }
 .pct-tick.up { fill: #e34d3c; }

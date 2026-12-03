@@ -567,15 +567,19 @@ class SecurityInfoProvider:
             error="行情源暂未更新，显示当日历史参考" if stale else None,
         )
 
-    def intraday(self, symbol: str) -> IntradaySnapshot:
-        """读取单日真实分钟序列：沪深/美股配置长桥时优先走长桥，失败自动回退东财与腾讯分时。"""
+    def intraday(self, symbol: str, *, allow_longbridge: bool = True) -> IntradaySnapshot:
+        """读取单日真实分钟序列：沪深/美股配置长桥且允许时优先走长桥，失败自动回退东财与腾讯分时。"""
         canonical = canonical_symbol(symbol)
         if ":" not in canonical:
             raise ValueError("日内行情需要完整市场代码")
         market, code = canonical.split(":", 1)
         if market == "OF":
             return self.fund_nav_history(canonical)
-        if self._longbridge_intraday_fetcher is not None and market in {"SH", "SZ", "US"}:
+        if (
+            allow_longbridge
+            and self._longbridge_intraday_fetcher is not None
+            and market in {"SH", "SZ", "US"}
+        ):
             try:
                 return self._intraday_longbridge(canonical)
             except Exception:
@@ -691,12 +695,19 @@ class SecurityInfoProvider:
 class IntradayService:
     """限制外部请求并保存有界同日真实行情缓存，刷新失败保留参考数据。"""
 
-    def __init__(self, provider: SecurityInfoProvider, *, max_cached: int = 128) -> None:
-        """初始化缓存与串行锁，避免三秒轮询重叠访问上游。"""
+    def __init__(
+        self,
+        provider: SecurityInfoProvider,
+        *,
+        max_cached: int = 128,
+        network_enabled: bool = True,
+    ) -> None:
+        """初始化缓存、联网开关与串行锁，避免三秒轮询重叠访问上游。"""
         if max_cached <= 0:
             raise ValueError("max_cached must be positive")
         self.provider = provider
         self.max_cached = max_cached
+        self.network_enabled = network_enabled
         self._cache: OrderedDict[str, IntradaySnapshot] = OrderedDict()
         self._attempted_at: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
@@ -711,7 +722,12 @@ class IntradayService:
             self._attempted_at.pop(oldest, None)
         return snapshot
 
-    async def read(self, symbol: str) -> IntradaySnapshot:
+    async def read(
+        self,
+        symbol: str,
+        *,
+        allow_longbridge: bool = True,
+    ) -> IntradaySnapshot:
         """读取最新当日行情或基金近期净值，异常降级为明确过期的缓存或空状态。"""
         canonical = canonical_symbol(symbol)
         is_fund = canonical.startswith("OF:")
@@ -736,8 +752,28 @@ class IntradayService:
             ):
                 self._cache.move_to_end(canonical)
                 return cached
+            if not self.network_enabled:
+                if cached is not None:
+                    return replace(
+                        cached,
+                        is_stale=True,
+                        quote=cached.quote.stale() if cached.quote else None,
+                    )
+                return IntradaySnapshot(
+                    symbol=canonical,
+                    trading_date=today,
+                    points=(),
+                    quote=None,
+                    fetched_at=now,
+                    provider="mock",
+                    is_stale=True,
+                    error="当前为模拟行情模式，暂无公网分时数据",
+                    series_kind="nav" if is_fund else "intraday",
+                )
             try:
-                snapshot = await asyncio.to_thread(self.provider.intraday, canonical)
+                snapshot = await asyncio.to_thread(
+                    self.provider.intraday, canonical, allow_longbridge=allow_longbridge
+                )
             except Exception as exc:
                 error = str(exc) or ("近期净值暂时不可用" if is_fund else "日内行情暂时不可用")
                 if cached is not None:

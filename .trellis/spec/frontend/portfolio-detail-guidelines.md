@@ -518,3 +518,59 @@ const xueqiuUrl = computed(() =>
   buildXueqiuUrl(security.value?.market ?? normalizedMarket.value, security.value?.symbol ?? normalizedSymbol.value),
 )
 ```
+
+## 18. A 股图表叠加沪深300与相关性展示契约
+
+### 18.1 适用范围
+
+适用于个股详情面板（`SecurityDetailPanel.vue`）、分时图（`IntradayChart.vue`）、多周期 K 线图（`KlineChart.vue`）、基准对齐与相关性工具（`utils/benchmark.ts`）、前端基准缓存（`utils/benchmarkCache.ts`）以及偏好存储（`stores/preferences.ts`）。
+
+### 18.2 签名
+
+- `usePreferencesStore().showBenchmarkOverlay`：布尔偏好，**默认 `true`**，持久化于 `localStorage` 键 `wing-trade:showBenchmarkOverlay`；提供 `toggleShowBenchmarkOverlay()`。
+- `api.benchmarkIntraday(symbol = 'SH:000300')`、`api.benchmarkChart(period, symbol = 'SH:000300')`（位于 `frontend/src/api/client.ts`）。
+- `supportsAshareBenchmark`、`toPeriodBucketKey`、`alignBenchmarkBars`、`calculatePearsonCorrelation`、`calculateKlineCorrelation`、`calculateIntradayCorrelation`、`computeExcessPct`、`formatCorrelationSummary`（位于 `frontend/src/utils/benchmark.ts`）。
+- `fetchBenchmarkIntradayCached`、`fetchBenchmarkChartCached`、`clearBenchmarkCache`（位于 `frontend/src/utils/benchmarkCache.ts`）。
+
+### 18.3 契约
+
+- **适用范围**：仅对 `SH` / `SZ` / `BJ` 市场且自身非 `SH:000300` 的证券展示「叠加沪深300」开关并加载基准数据；美股（`US`）与场外基金（`OF`）不展示开关也不发起基准请求。
+- **分时图同涨跌幅叠加**：`IntradayChart.vue` 基于各自昨收（缺失回退首点价）将个股与沪深300换算为相对涨跌幅，共用右侧 `%` 轴与 `0.00%` 基准虚线，纵轴范围合并囊括双方极值；顶部图例显示沪深300点位、涨跌幅与日内分钟收益率相关性 `r`，悬浮 Tooltip 同步显示沪深300点位/涨跌及相对超额涨跌（个股 - 指数）。
+- **K 线图独立隐藏轴叠加与动态相关性**：`KlineChart.vue` 对 `日K / 周K / 月K / 季K` 均通过独立隐藏 `priceScaleId: 'benchmark'`（`autoScale: true`、`scaleMargins: { top: 0.08, bottom: 0.28 }` 避开成交量）叠加松石青虚线（`#0d9488`、`LineStyle.Dashed`、`lineWidth: 2`），避免弹性差异将大盘压成直线；严格以个股 `bars` 为主时间轴过滤停牌日，周/月/季 K 按自然周/月/季归桶对齐；监听 `subscribeVisibleLogicalRangeChange` 实时重算当前可视区间周期收益率皮尔逊相关系数 `r`（严禁用价格序列直接算伪相关），并在 `disposeChart()` 时取消订阅防泄漏。
+- **前端缓存与静默降级**：通过 `benchmarkCache.ts` 单飞缓存基准数据（切股免重复请求）；分时图开启叠加时仅在页面可见期安排 20 秒低频刷新，切页/切周期/关闭开关/卸载时立即清理定时器；基准接口异常或返回空序列时静默降级，绝不阻断或延迟个股主图渲染，不弹错误告警。
+- **双端零溢出**：桌面端开关位于图表周期 Tab 旁，移动端位于周期 Tab 下方独立紧凑行 `.m-benchmark-toggle`，确保 `390x844` 视口零横向溢出。
+
+### 18.4 校验与状态矩阵
+
+| 条件 | 界面/函数行为 |
+|---|---|
+| 打开 A 股（非 `SH:000300`）详情 | 默认开启叠加，分时与日/周/月/季 K 均显示沪深300虚线与相关性 |
+| 打开 `US` 美股、`OF` 基金或 `SH:000300` 本身 | 不渲染叠加开关，不请求基准接口 |
+| 关闭「叠加沪深300」并刷新页面 | 即时隐藏基准线与图例，刷新后仍保持关闭 |
+| 个股某交易日停牌或周 K 期末早于指数 | 以个股 `bars` 为主轴过滤停牌日，周/月/季 K 按自然周期桶对齐落到个股日期 |
+| 缩放/平移 K 线可视区间 | 顶部相关系数 `r` 按可视索引窗口动态重算；样本不足或零方差显示 `—` 不出 `NaN` |
+| 基准接口返回 500 或空数组 | 静默隐藏基准线与基准图例，个股主图正常显示且无告警横幅 |
+
+### 18.5 正常、边界与错误示例
+
+- 正常：A 股 8 根日 K 与沪深300同涨同跌，日 K 顶部显示 `相关 r=+1.00 · 强正相关`，关闭开关后立即隐藏。
+- 边界：个股周三停牌（周 K 日期 `2026-12-02`）与沪深300（周 K 日期 `2026-12-04`）均归桶到周一 `2026-11-30`，仍成功匹配且时间坐标落在 `2026-12-02`。
+- 错误：直接把沪深300全量日期写入 `benchmarkSeries.setData(...)` 导致个股停牌日出现 K 线空白断层；或直接用收盘价而非涨跌幅计算相关性导致趋势伪相关。
+
+### 18.6 必须测试
+
+- 单元测试（`frontend/e2e/benchmark.unit.spec.ts`）：覆盖 A 股白名单市场判断、日/周/月/季周期归桶、停牌过滤与期末偏移匹配、正/负相关与零方差/样本不足边界、可视区切片重算、日内分钟相关性与超额涨跌。
+- Playwright E2E（`frontend/e2e/benchmark_overlay.spec.ts`）：覆盖桌面端默认叠加与开关持久化、日K相关性展示、美股/场外基金隐藏、基准失败静默降级，以及移动端 `390x844` 零横向溢出。
+
+### 18.7 错误与正确写法
+
+```ts
+// 错误：直接把指数原始日期塞给 Lightweight Charts，停牌日会在个股 K 线中制造断层。
+benchmarkSeries.setData(benchmarkBars.map((b) => ({ time: b.date, value: Number(b.close) })))
+```
+
+```ts
+// 正确：以个股 bars 为主时间轴按周期桶对齐，并按可视区收益率计算皮尔逊相关系数。
+const aligned = alignBenchmarkBars(props.bars, props.benchmarkBars, props.period)
+benchmarkSeries.setData(aligned.points as LineData<Time>[])
+```

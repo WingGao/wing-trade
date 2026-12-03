@@ -148,6 +148,14 @@ export interface SecurityChartRead {
   error: string | null
 }
 
+export interface BenchmarkIntradayRead extends IntradayRead {
+  name?: string | null
+}
+
+export interface BenchmarkChartRead extends SecurityChartRead {
+  name?: string | null
+}
+
 export interface Quote {
   symbol: string
   securityId?: string | null

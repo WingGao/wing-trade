@@ -606,8 +606,14 @@ class ChartDataProvider:
                 return rows
         return []
 
-    def fetch_kline(self, symbol: str, period: ChartPeriod) -> ChartSnapshot:
-        """按优先级（长桥主源 -> 东财/腾讯备源）拉取指定周期前复权 K 线。"""
+    def fetch_kline(
+        self,
+        symbol: str,
+        period: ChartPeriod,
+        *,
+        allow_longbridge: bool = True,
+    ) -> ChartSnapshot:
+        """按优先级（长桥主源 -> 东财/腾讯备源）拉取指定周期前复权 K 线，支持跳过长桥。"""
         canonical = canonical_symbol(symbol)
         if not self.supports_symbol(canonical):
             raise ValueError("K 线图仅支持沪深北和美股证券")
@@ -618,7 +624,11 @@ class ChartDataProvider:
         provider_name = "eastmoney-kline"
         last_error: Exception | None = None
 
-        if self._longbridge_candlesticks_fetcher is not None and is_longbridge_supported_symbol(canonical):
+        if (
+            allow_longbridge
+            and self._longbridge_candlesticks_fetcher is not None
+            and is_longbridge_supported_symbol(canonical)
+        ):
             try:
                 if period == "quarter":
                     raw = self._fetch_longbridge_raw_bars(
@@ -930,4 +940,97 @@ class ChartDataService:
 
             self._failed_at.pop(key, None)
             self._save_persisted_kline(session, security, period, fresh)
+            return self._remember(key, fresh)
+
+    async def read_symbol(
+        self,
+        symbol: str,
+        period: ChartPeriod,
+        *,
+        allow_longbridge: bool = True,
+    ) -> ChartSnapshot:
+        """按规范证券代码读取多周期 K 线（仅使用进程级内存缓存，不依赖 securities 表）。"""
+        canonical = canonical_symbol(symbol)
+        now = self.provider.now()
+        if not self.provider.supports_symbol(canonical):
+            return ChartSnapshot(
+                symbol=canonical,
+                period=period,
+                series_kind="kline",
+                adjust=_DEFAULT_ADJUST,
+                fetched_at=now,
+                provider="unsupported",
+                is_stale=False,
+                error="当前证券暂不支持该股票周期图表",
+            )
+
+        market, _ = canonical.split(":", 1)
+        key = (canonical, period)
+        async with self._lock_for(key):
+            now = self.provider.now()
+            cached = self._memory.get(key)
+            if cached is not None and self._is_kline_fresh(
+                cached, market=market, period=period, now=now
+            ):
+                self._memory.move_to_end(key)
+                return cached
+
+            if not self.network_enabled:
+                if cached is not None:
+                    return replace(cached, is_stale=True)
+                return ChartSnapshot(
+                    symbol=canonical,
+                    period=period,
+                    series_kind="kline",
+                    adjust=_DEFAULT_ADJUST,
+                    fetched_at=now,
+                    provider="mock",
+                    is_stale=True,
+                    error="当前为模拟行情模式，暂无公网图表数据",
+                )
+
+            failed_at = self._failed_at.get(key)
+            if failed_at is not None and timedelta(0) <= now - failed_at < _FAILURE_COOLDOWN:
+                if cached is not None:
+                    return replace(
+                        cached,
+                        is_stale=True,
+                        error=cached.error or "行情刷新暂不可用，显示历史缓存",
+                    )
+                return ChartSnapshot(
+                    symbol=canonical,
+                    period=period,
+                    series_kind="kline",
+                    adjust=_DEFAULT_ADJUST,
+                    fetched_at=now,
+                    provider="eastmoney",
+                    is_stale=True,
+                    error="行情刷新冷却中，请稍后重试",
+                )
+
+            try:
+                fresh = await asyncio.to_thread(
+                    self.provider.fetch_kline,
+                    canonical,
+                    period,
+                    allow_longbridge=allow_longbridge,
+                )
+            except Exception as exc:
+                self._failed_at[key] = now
+                error_msg = str(exc) or "图表行情拉取失败"
+                if cached is not None:
+                    degraded = replace(cached, is_stale=True, error=error_msg)
+                    return self._remember(key, degraded)
+                return ChartSnapshot(
+                    symbol=canonical,
+                    period=period,
+                    series_kind="kline",
+                    adjust=_DEFAULT_ADJUST,
+                    fetched_at=now,
+                    provider="eastmoney",
+                    is_stale=True,
+                    error=error_msg,
+                )
+
+            self._failed_at.pop(key, None)
             return self._remember(key, fresh)

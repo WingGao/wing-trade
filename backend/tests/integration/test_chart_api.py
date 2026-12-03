@@ -107,3 +107,96 @@ def test_chart_api_kline_persistence_and_validation(chart_client, monkeypatch) -
     # 3. 非法周期（含已移除的 5d）返回 422
     assert client.get(f"/api/v1/securities/{security_id}/chart?period=5d").status_code == 422
     assert client.get(f"/api/v1/securities/{security_id}/chart?period=year").status_code == 422
+
+
+def test_benchmark_api_whitelist_cache_and_mock_isolation(chart_client, monkeypatch) -> None:
+    """校验沪深300基准分时/K 线只读接口、白名单 422、mock 禁网与不污染业务表。"""
+    from app.market_data.security_info import IntradayService, SecurityInfoProvider
+
+    client, upstream_calls, _provider = chart_client
+    trading_now = datetime(2026, 12, 1, 2, 15, tzinfo=UTC)
+    intraday_calls = {"count": 0}
+
+    def intraday_transport(request, _timeout: float) -> bytes:
+        """离线响应沪深300分时请求。"""
+        assert "secid=1.000300" in request.full_url
+        intraday_calls["count"] += 1
+        return json.dumps(
+            {
+                "data": {
+                    "code": "000300",
+                    "market": 1,
+                    "preClose": "3900.00",
+                    "trends": [
+                        "2026-12-01 09:30,3905.00,3910.00,3912.00,3902.00,100",
+                        "2026-12-01 10:15,3918.00,3925.50,3928.00,3915.00,200",
+                    ],
+                }
+            }
+        ).encode()
+
+    bench_provider = SecurityInfoProvider(transport=intraday_transport, now=lambda: trading_now)
+    monkeypatch.setattr(
+        market,
+        "benchmark_intraday_service",
+        IntradayService(bench_provider, max_cached=16, network_enabled=True),
+    )
+
+    # 1. 白名单内基准分时与 K 线正常返回并命中缓存
+    resp_intra = client.get("/api/v1/market/benchmark/intraday?symbol=SH:000300")
+    assert resp_intra.status_code == 200
+    body_intra = resp_intra.json()
+    assert body_intra["symbol"] == "SH:000300"
+    assert body_intra["name"] == "沪深300"
+    assert len(body_intra["points"]) == 2
+    assert body_intra["quote"]["prevClose"] == "3900.000000"
+    assert intraday_calls["count"] == 1
+
+    # 再次请求命中 2.5s 内存缓存
+    assert client.get("/api/v1/market/benchmark/intraday").status_code == 200
+    assert intraday_calls["count"] == 1
+
+    resp_chart = client.get("/api/v1/market/benchmark/chart?period=day&symbol=SH:000300")
+    assert resp_chart.status_code == 200
+    body_chart = resp_chart.json()
+    assert body_chart["symbol"] == "SH:000300"
+    assert body_chart["name"] == "沪深300"
+    assert len(body_chart["bars"]) == 2
+    assert upstream_calls["kline"] == 1
+
+    # 二次请求命中进程内存缓存
+    assert client.get("/api/v1/market/benchmark/chart?period=day").status_code == 200
+    assert upstream_calls["kline"] == 1
+
+    # 不向公共 securities 表写入 SH:000300
+    sec_list = client.get("/api/v1/securities")
+    assert sec_list.status_code == 200
+    assert all(item["symbol"] != "000300" for item in sec_list.json())
+
+    # 2. 非白名单代码返回 422
+    assert client.get("/api/v1/market/benchmark/intraday?symbol=SH:600519").status_code == 422
+    assert client.get("/api/v1/market/benchmark/chart?period=day&symbol=US:AAPL").status_code == 422
+    assert client.get("/api/v1/market/benchmark/chart?period=invalid").status_code == 422
+
+    # 3. mock 模式（network_enabled=False）严禁访问公网
+    monkeypatch.setattr(
+        market,
+        "benchmark_intraday_service",
+        IntradayService(bench_provider, max_cached=16, network_enabled=False),
+    )
+    monkeypatch.setattr(
+        market,
+        "chart_data_service",
+        ChartDataService(_provider, network_enabled=False),
+    )
+    resp_mock_intra = client.get("/api/v1/market/benchmark/intraday")
+    assert resp_mock_intra.status_code == 200
+    assert resp_mock_intra.json()["provider"] == "mock"
+    assert resp_mock_intra.json()["points"] == []
+    assert intraday_calls["count"] == 1
+
+    resp_mock_chart = client.get("/api/v1/market/benchmark/chart?period=week")
+    assert resp_mock_chart.status_code == 200
+    assert resp_mock_chart.json()["provider"] == "mock"
+    assert resp_mock_chart.json()["bars"] == []
+    assert upstream_calls["kline"] == 1

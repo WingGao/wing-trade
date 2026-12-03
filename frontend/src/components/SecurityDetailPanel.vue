@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api/client'
 import type {
   Account,
+  BenchmarkChartRead,
+  BenchmarkIntradayRead,
   ChartPeriod,
   Currency,
   IntradayRead,
@@ -40,6 +42,8 @@ import { useLedgerStore } from '../stores/ledger'
 import { useQuotesStore } from '../stores/quotes'
 import { useWatchlistStore } from '../stores/watchlist'
 import { buildXueqiuUrl } from '../utils/externalLinks'
+import { CSI300_LABEL, CSI300_SYMBOL, supportsAshareBenchmark } from '../utils/benchmark'
+import { fetchBenchmarkChartCached, fetchBenchmarkIntradayCached } from '../utils/benchmarkCache'
 import {
   formatDateTime,
   formatMoney,
@@ -125,6 +129,8 @@ const chartPeriod = ref<ChartPeriod>('intraday')
 const periodChart = ref<SecurityChartRead | null>(null)
 const periodChartLoading = ref(false)
 const periodChartError = ref('')
+const benchmarkIntraday = ref<BenchmarkIntradayRead | null>(null)
+const benchmarkChart = ref<BenchmarkChartRead | null>(null)
 const mobileActionsOpen = ref(false)
 const mobileChartOpen = ref(false)
 const selectedLotId = ref('')
@@ -183,6 +189,18 @@ const displayIntraday = computed<IntradayRead | null>(() =>
   intraday.value ? mergeQuoteIntoIntraday(intraday.value, liveQuote.value ?? null) : null,
 )
 const showStockPeriodTabs = computed(() => Boolean(security.value && !isFund.value))
+const isAshareBenchmarkEligible = computed(() =>
+  Boolean(
+    security.value
+    && supportsAshareBenchmark(security.value),
+  ),
+)
+const showBenchmarkOverlayActive = computed(() =>
+  Boolean(isAshareBenchmarkEligible.value && preferences.showBenchmarkOverlay),
+)
+const displayBenchmarkIntraday = computed<BenchmarkIntradayRead | null>(() =>
+  showBenchmarkOverlayActive.value ? benchmarkIntraday.value : null,
+)
 const isKlinePeriod = computed(() => !isFund.value && chartPeriod.value !== 'intraday')
 const klinePeriodKey = computed<RemoteChartPeriod>(() =>
   chartPeriod.value === 'week' || chartPeriod.value === 'month' || chartPeriod.value === 'quarter'
@@ -193,6 +211,12 @@ const displayKlineBars = computed(() => {
   const data = periodChart.value
   if (!data || data.seriesKind !== 'kline') return []
   return mergeQuoteIntoKlineBars(data.bars, currentQuote.value, klinePeriodKey.value)
+})
+const displayBenchmarkBars = computed(() => {
+  if (!showBenchmarkOverlayActive.value) return []
+  const data = benchmarkChart.value
+  if (!data || data.period !== klinePeriodKey.value) return []
+  return data.bars
 })
 const activeChartTitle = computed(() => {
   if (displayIntraday.value?.seriesKind === 'estimated_intraday') return '盘中估算净值走势'
@@ -262,7 +286,9 @@ let generation = 0
 let lotGeneration = 0
 let dataGeneration = 0
 let chartGeneration = 0
+let benchmarkChartGeneration = 0
 let pollTimer: number | null = null
+let benchmarkPollTimer: number | null = null
 let marketFlight: { generation: number; promise: Promise<void> } | null = null
 let stopWatchSymbol: (() => void) | null = null
 
@@ -288,6 +314,54 @@ function releaseWatchSymbol(): void {
 function clearTimer(): void {
   if (pollTimer !== null) window.clearTimeout(pollTimer)
   pollTimer = null
+}
+
+/** 清理基准指数分时低频刷新计时器，避免切页、切周期或关闭开关后残留定时任务。 */
+function clearBenchmarkTimer(): void {
+  if (benchmarkPollTimer !== null) window.clearTimeout(benchmarkPollTimer)
+  benchmarkPollTimer = null
+}
+
+/** 在 A 股分时视图开启基准叠加且页面可见时安排 20 秒低频刷新。 */
+function scheduleBenchmarkPoll(): void {
+  clearBenchmarkTimer()
+  if (!alive || document.hidden || !showBenchmarkOverlayActive.value || chartPeriod.value !== 'intraday') {
+    return
+  }
+  benchmarkPollTimer = window.setTimeout(() => {
+    benchmarkPollTimer = null
+    void loadBenchmarkIntraday(true)
+  }, 20_000)
+}
+
+/** 静默加载沪深300当日分时数据（带代次防护与前端缓存复用），失败不影响个股主图。 */
+async function loadBenchmarkIntraday(force = false): Promise<void> {
+  if (!alive || !showBenchmarkOverlayActive.value || chartPeriod.value !== 'intraday') return
+  const currentGeneration = generation
+  const result = await fetchBenchmarkIntradayCached(CSI300_SYMBOL, { force })
+  if (!alive || currentGeneration !== generation || !showBenchmarkOverlayActive.value) return
+  if (result) {
+    benchmarkIntraday.value = result
+  }
+  scheduleBenchmarkPoll()
+}
+
+/** 静默加载沪深300指定周期 K 线数据（带代次防护与前端缓存复用），失败不影响个股主图。 */
+async function loadBenchmarkPeriodChart(period: RemoteChartPeriod): Promise<void> {
+  if (!alive || !showBenchmarkOverlayActive.value) return
+  const currentGeneration = generation
+  const reqGen = ++benchmarkChartGeneration
+  const result = await fetchBenchmarkChartCached(period, CSI300_SYMBOL)
+  if (
+    !alive
+    || currentGeneration !== generation
+    || reqGen !== benchmarkChartGeneration
+    || chartPeriod.value !== period
+    || !showBenchmarkOverlayActive.value
+  ) {
+    return
+  }
+  benchmarkChart.value = result
 }
 
 /** 统一替换后端返回的批次估值，不在浏览器重算账务。 */
@@ -374,6 +448,9 @@ async function loadPeriodChart(period: RemoteChartPeriod): Promise<void> {
   const id = security.value.id
   periodChartLoading.value = true
   periodChartError.value = ''
+  if (showBenchmarkOverlayActive.value) {
+    void loadBenchmarkPeriodChart(period)
+  }
   try {
     const result = await api.securityChart(id, period)
     if (!alive || currentGeneration !== generation || reqChartGen !== chartGeneration || chartPeriod.value !== period) {
@@ -398,16 +475,20 @@ function switchChartPeriod(period: ChartPeriod): void {
   chartPeriod.value = period
   periodChartError.value = ''
   chartGeneration += 1
+  benchmarkChartGeneration += 1
   if (period === 'intraday') {
     periodChart.value = null
     periodChartLoading.value = false
     schedulePoll()
     if (!intraday.value && security.value) {
       void refreshMarket()
+    } else if (showBenchmarkOverlayActive.value) {
+      void loadBenchmarkIntraday()
     }
     return
   }
   clearTimer()
+  clearBenchmarkTimer()
   periodChart.value = null
   void loadPeriodChart(period)
 }
@@ -420,6 +501,9 @@ async function refreshMarket(): Promise<void> {
   const currentDataGeneration = dataGeneration
   const id = security.value.id
   const series = hasProxyBinding.value ? fundSeriesMode.value : 'auto'
+  if (showBenchmarkOverlayActive.value && chartPeriod.value === 'intraday') {
+    void loadBenchmarkIntraday()
+  }
   /** 为当前证券代次执行一次串行行情与批次刷新。 */
   const execute = async () => {
     try {
@@ -450,6 +534,7 @@ async function loadPanel(): Promise<void> {
   dataGeneration += 1
   marketFlight = null
   clearTimer()
+  clearBenchmarkTimer()
   loading.value = true
   pageError.value = ''
   marketError.value = ''
@@ -475,6 +560,11 @@ async function loadPanel(): Promise<void> {
   periodChartLoading.value = false
   periodChartError.value = ''
   chartGeneration += 1
+  benchmarkChartGeneration += 1
+  benchmarkChart.value = null
+  if (!supportsAshareBenchmark({ market: normalizedMarket.value, symbol: normalizedSymbol.value })) {
+    benchmarkIntraday.value = null
+  }
   try {
     const market = normalizedMarket.value
     const symbol = normalizedSymbol.value
@@ -702,8 +792,31 @@ function switchFundSeries(mode: 'auto' | 'nav'): void {
 /** 标签页恢复可见立即刷新，隐藏时不再安排请求。 */
 function handleVisibility(): void {
   clearTimer()
-  if (!document.hidden) void refreshMarket()
+  clearBenchmarkTimer()
+  if (!document.hidden) {
+    void refreshMarket()
+    if (showBenchmarkOverlayActive.value && chartPeriod.value === 'intraday') {
+      void loadBenchmarkIntraday()
+    }
+  }
 }
+
+watch(
+  () => preferences.showBenchmarkOverlay,
+  (enabled) => {
+    if (!alive) return
+    if (!enabled) {
+      clearBenchmarkTimer()
+      return
+    }
+    if (!isAshareBenchmarkEligible.value) return
+    if (chartPeriod.value === 'intraday') {
+      void loadBenchmarkIntraday()
+    } else {
+      void loadBenchmarkPeriodChart(klinePeriodKey.value)
+    }
+  },
+)
 
 watch(() => quotesStore.connectionState, (state) => {
   if (!alive) return
@@ -794,7 +907,9 @@ onBeforeUnmount(() => {
   alive = false
   generation += 1
   lotGeneration += 1
+  benchmarkChartGeneration += 1
   clearTimer()
+  clearBenchmarkTimer()
   releaseWatchSymbol()
   document.removeEventListener('visibilitychange', handleVisibility)
 })
@@ -897,6 +1012,14 @@ onBeforeUnmount(() => {
                   @click="switchChartPeriod(option.value)"
                 >{{ option.label }}</el-button>
               </el-button-group>
+              <el-switch
+                v-if="isAshareBenchmarkEligible"
+                v-model="preferences.showBenchmarkOverlay"
+                size="small"
+                active-text="叠加沪深300"
+                class="benchmark-overlay-switch"
+                data-testid="benchmark-overlay-switch"
+              />
               <el-button-group v-if="hasProxyBinding" size="small">
                 <el-button :type="fundSeriesMode === 'auto' ? 'primary' : 'default'" @click="switchFundSeries('auto')">盘中估算</el-button>
                 <el-button :type="fundSeriesMode === 'nav' ? 'primary' : 'default'" @click="switchFundSeries('nav')">历史净值</el-button>
@@ -920,13 +1043,22 @@ onBeforeUnmount(() => {
           <div class="muted">
             来源 {{ activeChartMeta.provider }} · 获取 {{ formatDateTime(activeChartMeta.fetchedAt) }}<span v-if="activeChartMeta.isStale"> · 行情已过期</span>
           </div>
-          <IntradayChart v-if="isFund || chartPeriod === 'intraday'" :data="displayIntraday" />
+          <IntradayChart
+            v-if="isFund || chartPeriod === 'intraday'"
+            :data="displayIntraday"
+            :benchmark="displayBenchmarkIntraday"
+            :benchmark-label="CSI300_LABEL"
+            :show-benchmark="showBenchmarkOverlayActive"
+          />
           <KlineChart
             v-else
             :bars="displayKlineBars"
             :currency="currency"
             :period="klinePeriodKey"
             :loading="periodChartLoading"
+            :benchmark-bars="displayBenchmarkBars"
+            :benchmark-label="CSI300_LABEL"
+            :show-benchmark="showBenchmarkOverlayActive"
           />
         </template>
       </el-card>
@@ -1089,6 +1221,15 @@ onBeforeUnmount(() => {
               @click="switchChartPeriod(option.value)"
             >{{ option.label }}</button>
           </div>
+          <div v-if="isAshareBenchmarkEligible" class="m-benchmark-toggle">
+            <span class="m-section-sub">对比基准：{{ CSI300_LABEL }}</span>
+            <el-switch
+              v-model="preferences.showBenchmarkOverlay"
+              size="small"
+              active-text="叠加"
+              data-testid="benchmark-overlay-switch-mobile"
+            />
+          </div>
           <div v-if="hasProxyBinding" class="m-series-toggle">
             <span class="m-section-sub">{{ proxySummaryText }}</span>
             <el-button-group size="small">
@@ -1098,13 +1239,22 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="activeChartMeta.error" class="m-compact-note is-warning">行情刷新失败：{{ activeChartMeta.error }}；保留最后有效数据作为过期参考。</div>
           <div class="m-chart-body">
-            <IntradayChart v-if="isFund || chartPeriod === 'intraday'" :data="displayIntraday" />
+            <IntradayChart
+              v-if="isFund || chartPeriod === 'intraday'"
+              :data="displayIntraday"
+              :benchmark="displayBenchmarkIntraday"
+              :benchmark-label="CSI300_LABEL"
+              :show-benchmark="showBenchmarkOverlayActive"
+            />
             <KlineChart
               v-else
               :bars="displayKlineBars"
               :currency="currency"
               :period="klinePeriodKey"
               :loading="periodChartLoading"
+              :benchmark-bars="displayBenchmarkBars"
+              :benchmark-label="CSI300_LABEL"
+              :show-benchmark="showBenchmarkOverlayActive"
               compact
             />
           </div>
@@ -1273,6 +1423,8 @@ onBeforeUnmount(() => {
 .chart-card-collapsed :deep(.el-card__body) { display: none; padding: 0; }
 .proxy-inline-meta { color: #2563eb; font-weight: 500; }
 .m-series-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 2px; flex-wrap: wrap; }
+.m-benchmark-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px 0; }
+.benchmark-overlay-switch { --el-switch-on-color: #0d9488; }
 .holding-summary {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

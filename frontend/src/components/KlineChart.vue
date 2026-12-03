@@ -5,17 +5,25 @@ import {
   CrosshairMode,
   HistogramSeries,
   LineSeries,
+  LineStyle,
   createChart,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
   type ISeriesApi,
   type LineData,
+  type LogicalRange,
   type MouseEventParams,
   type Time,
 } from 'lightweight-charts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ChartBar, Currency, RemoteChartPeriod } from '../api/types'
+import {
+  CSI300_LABEL,
+  alignBenchmarkBars,
+  calculateKlineCorrelation,
+  formatCorrelationSummary,
+} from '../utils/benchmark'
 import { formatDecimal, formatMoney, formatSignedPercent, trendClass } from '../utils/format'
 import { calculateMovingAverage, formatVolume } from '../utils/kline'
 
@@ -26,6 +34,7 @@ const DOWN_VOLUME_COLOR = 'rgba(25, 152, 104, 0.38)'
 const MA5_COLOR = '#f59e0b'
 const MA10_COLOR = '#3b82f6'
 const MA20_COLOR = '#a855f7'
+const BENCHMARK_COLOR = '#0d9488'
 
 const props = withDefaults(
   defineProps<{
@@ -34,11 +43,17 @@ const props = withDefaults(
     period: RemoteChartPeriod
     compact?: boolean
     loading?: boolean
+    benchmarkBars?: ChartBar[]
+    benchmarkLabel?: string
+    showBenchmark?: boolean
   }>(),
   {
     currency: 'CNY',
     compact: false,
     loading: false,
+    benchmarkBars: () => [],
+    benchmarkLabel: CSI300_LABEL,
+    showBenchmark: false,
   },
 )
 
@@ -46,6 +61,7 @@ const wrapperRef = ref<HTMLDivElement | null>(null)
 const canvasHostRef = ref<HTMLDivElement | null>(null)
 const hoveredDate = ref<string | null>(null)
 const tooltipPoint = ref<{ x: number; y: number } | null>(null)
+const visibleRange = ref<{ from: number; to: number } | null>(null)
 
 let chart: IChartApi | null = null
 let candleSeries: ISeriesApi<'Candlestick'> | null = null
@@ -53,6 +69,7 @@ let volumeSeries: ISeriesApi<'Histogram'> | null = null
 let ma5Series: ISeriesApi<'Line'> | null = null
 let ma10Series: ISeriesApi<'Line'> | null = null
 let ma20Series: ISeriesApi<'Line'> | null = null
+let benchmarkSeries: ISeriesApi<'Line'> | null = null
 let resizeObserver: ResizeObserver | null = null
 let lastSignature = ''
 
@@ -107,6 +124,51 @@ const legendMa = computed(() => {
     ma20: fmt(maSeriesData.value.ma20Map.get(date)),
   }
 })
+
+/** 按个股日期主轴与周期桶对齐后的基准指数序列及按日期索引表。 */
+const alignedBenchmark = computed(() => {
+  if (!props.showBenchmark || !props.bars.length || !props.benchmarkBars.length) {
+    return { points: [], byStockDate: new Map() }
+  }
+  return alignBenchmarkBars(props.bars, props.benchmarkBars, props.period)
+})
+
+/** 当前顶部图例聚焦的基准指数点（悬停取悬停根，否则取最新对齐根）。 */
+const legendBenchmark = computed(() => {
+  if (!alignedBenchmark.value.points.length) return null
+  const date = legendBar.value?.date
+  if (date) {
+    const matched = alignedBenchmark.value.byStockDate.get(date)
+    if (matched) return matched
+  }
+  const lastPoint = alignedBenchmark.value.points[alignedBenchmark.value.points.length - 1]
+  return lastPoint ? alignedBenchmark.value.byStockDate.get(lastPoint.time) ?? null : null
+})
+
+/** 当前悬停 K 线对应的基准指数点（用于悬浮详情卡片）。 */
+const activeBenchmark = computed(() => {
+  const date = activeBar.value?.date
+  if (!date) return null
+  return alignedBenchmark.value.byStockDate.get(date) ?? null
+})
+
+/** 基于当前可视区间动态计算的个股与基准周期收益率皮尔逊相关系数摘要。 */
+const correlationSummary = computed(() => {
+  if (!alignedBenchmark.value.points.length) return null
+  const from = visibleRange.value ? visibleRange.value.from : 0
+  const to = visibleRange.value ? visibleRange.value.to : props.bars.length - 1
+  const r = calculateKlineCorrelation(props.bars, alignedBenchmark.value.byStockDate, from, to)
+  return formatCorrelationSummary(r)
+})
+
+/** 监听时间轴可视逻辑区间变化，实时更新当前视野内的相关性指标。 */
+function handleVisibleRangeChange(range: LogicalRange | null): void {
+  if (!range) {
+    visibleRange.value = null
+    return
+  }
+  visibleRange.value = { from: range.from, to: range.to }
+}
 
 /** 悬浮卡片的定位样式，靠近右边界时自动翻转到十字准星左侧避免溢出。 */
 const tooltipStyle = computed<Record<string, string>>((): Record<string, string> => {
@@ -231,7 +293,25 @@ function initChart(): void {
   ma10Series = chart.addSeries(LineSeries, { ...maBaseOptions, color: MA10_COLOR })
   ma20Series = chart.addSeries(LineSeries, { ...maBaseOptions, color: MA20_COLOR })
 
+  benchmarkSeries = chart.addSeries(LineSeries, {
+    priceScaleId: 'benchmark',
+    color: BENCHMARK_COLOR,
+    lineWidth: 2,
+    lineStyle: LineStyle.Dashed,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    crosshairMarkerVisible: true,
+    crosshairMarkerRadius: 3,
+    priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+  })
+  chart.priceScale('benchmark').applyOptions({
+    visible: false,
+    autoScale: true,
+    scaleMargins: { top: 0.08, bottom: 0.28 },
+  })
+
   chart.subscribeCrosshairMove(handleCrosshairMove)
+  chart.timeScale().subscribeVisibleLogicalRangeChange(handleVisibleRangeChange)
 
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver((entries) => {
@@ -246,17 +326,19 @@ function initChart(): void {
   }
 }
 
-/** 将最新 K 线、成交量与均线数据同步写入图表面板，切标的或切周期时自动适配视野。 */
+/** 将最新 K 线、成交量、均线与基准指数数据同步写入图表面板，切标的或切周期时自动适配视野。 */
 function syncSeriesData(): void {
-  if (!chart || !candleSeries || !volumeSeries || !ma5Series || !ma10Series || !ma20Series) return
+  if (!chart || !candleSeries || !volumeSeries || !ma5Series || !ma10Series || !ma20Series || !benchmarkSeries) return
   if (!props.bars.length) {
     candleSeries.setData([])
     volumeSeries.setData([])
     ma5Series.setData([])
     ma10Series.setData([])
     ma20Series.setData([])
+    benchmarkSeries.setData([])
     hoveredDate.value = null
     tooltipPoint.value = null
+    visibleRange.value = null
     lastSignature = ''
     return
   }
@@ -286,10 +368,12 @@ function syncSeriesData(): void {
   ma5Series.setData(maSeriesData.value.ma5 as LineData<Time>[])
   ma10Series.setData(maSeriesData.value.ma10 as LineData<Time>[])
   ma20Series.setData(maSeriesData.value.ma20 as LineData<Time>[])
+  benchmarkSeries.setData(alignedBenchmark.value.points as LineData<Time>[])
 
   const signature = `${props.period}|${props.bars[0]?.date ?? ''}|${props.bars.length}`
   if (signature !== lastSignature) {
     lastSignature = signature
+    visibleRange.value = null
     chart.timeScale().fitContent()
   }
 }
@@ -302,6 +386,7 @@ function disposeChart(): void {
   }
   if (chart) {
     chart.unsubscribeCrosshairMove(handleCrosshairMove)
+    chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleVisibleRangeChange)
     chart.remove()
     chart = null
   }
@@ -310,6 +395,7 @@ function disposeChart(): void {
   ma5Series = null
   ma10Series = null
   ma20Series = null
+  benchmarkSeries = null
 }
 
 onMounted(async () => {
@@ -321,7 +407,7 @@ onMounted(async () => {
 })
 
 watch(
-  () => [props.bars, props.period, chartHeight.value] as const,
+  () => [props.bars, props.period, chartHeight.value, props.benchmarkBars, props.showBenchmark] as const,
   async () => {
     if (!props.bars.length) {
       if (chart) syncSeriesData()
@@ -353,6 +439,21 @@ onBeforeUnmount(() => {
         <span class="ma-item ma5">MA5 {{ legendMa.ma5 }}</span>
         <span class="ma-item ma10">MA10 {{ legendMa.ma10 }}</span>
         <span class="ma-item ma20">MA20 {{ legendMa.ma20 }}</span>
+        <span v-if="legendBenchmark" class="ma-item benchmark" data-testid="kline-benchmark-legend">
+          <i class="benchmark-dash" />
+          {{ benchmarkLabel }} {{ formatDecimal(legendBenchmark.rawClose, 2) }}
+          <span v-if="legendBenchmark.rawChangePct !== null" :class="trendClass(legendBenchmark.rawChangePct)">
+            ({{ formatSignedPercent(legendBenchmark.rawChangePct) }})
+          </span>
+        </span>
+        <span
+          v-if="correlationSummary"
+          :class="['kline-corr-badge', `is-${correlationSummary.tone}`]"
+          data-testid="kline-correlation-badge"
+          :title="`当前可视区间收益率皮尔逊相关系数（${correlationSummary.level}）`"
+        >
+          相关 r={{ correlationSummary.text }}<template v-if="correlationSummary.value !== null"> · {{ correlationSummary.level }}</template>
+        </span>
       </div>
       <span class="kline-adjust-tag">前复权 · 滚轮/手势可缩放</span>
     </div>
@@ -382,6 +483,14 @@ onBeforeUnmount(() => {
         <span class="kline-label">涨跌</span><span class="kline-val" :class="trendClass(activeBar.changePct)">{{ formatSignedPercent(activeBar.changePct) }}</span>
         <span class="kline-label">振幅</span><span class="kline-val">{{ activeBar.amplitudePct ? `${activeBar.amplitudePct}%` : '—' }}</span>
         <span class="kline-label">成交量</span><span class="kline-val">{{ formatVolume(activeBar.volume) }}</span>
+        <template v-if="activeBenchmark">
+          <span class="kline-label">{{ benchmarkLabel }}</span>
+          <span class="kline-val benchmark">{{ formatDecimal(activeBenchmark.rawClose, 2) }}</span>
+          <span class="kline-label">指数涨跌</span>
+          <span class="kline-val" :class="trendClass(activeBenchmark.rawChangePct)">{{ formatSignedPercent(activeBenchmark.rawChangePct) }}</span>
+          <span class="kline-label">相对大盘</span>
+          <span class="kline-val" :class="trendClass(activeBenchmark.excessPct)">{{ formatSignedPercent(activeBenchmark.excessPct) }}</span>
+        </template>
       </div>
     </div>
 
@@ -419,6 +528,31 @@ onBeforeUnmount(() => {
 .ma5 { color: #d97706; }
 .ma10 { color: #2563eb; }
 .ma20 { color: #9333ea; }
+.ma-item.benchmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #0f766e;
+}
+.ma-item.benchmark .up { color: #e34d3c; }
+.ma-item.benchmark .down { color: #199868; }
+.ma-item.benchmark .neutral { color: #657287; }
+.benchmark-dash {
+  display: inline-block;
+  width: 12px;
+  height: 0;
+  border-top: 2px dashed #0d9488;
+}
+.kline-corr-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 600;
+}
+.kline-corr-badge.is-positive { background: #ecfdf5; color: #047857; }
+.kline-corr-badge.is-negative { background: #fef2f2; color: #b91c1c; }
+.kline-val.benchmark { color: #0f766e; }
 .kline-adjust-tag {
   color: #8290a3;
   font-size: 11px;

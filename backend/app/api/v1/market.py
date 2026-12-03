@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -10,12 +11,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
 from app.config import settings
-from app.domain.exceptions import EntityNotFoundError
+from app.domain.exceptions import EntityNotFoundError, ValidationError
 from app.domain.markets import currency_for_market
 from app.domain.precision import round_price
 from app.domain.time import format_beijing_iso
-from app.market_data.chart import ChartDataProvider, ChartDataService, ChartPeriod
-from app.market_data.provider import QuoteSnapshot
+from app.market_data.chart import ChartBar, ChartDataProvider, ChartDataService, ChartPeriod
+from app.market_data.provider import QuoteSnapshot, canonical_symbol
 from app.market_data.security_info import (
     IntradayPoint,
     IntradayService,
@@ -29,11 +30,85 @@ from app.models.ledger import Security
 router = APIRouter()
 security_info_provider = SecurityInfoProvider()
 intraday_service = IntradayService(security_info_provider)
+benchmark_intraday_service = IntradayService(
+    security_info_provider,
+    max_cached=16,
+    network_enabled=settings.quote_provider != "mock",
+)
 chart_data_provider = ChartDataProvider(timeout_seconds=settings.quote_timeout_seconds)
 chart_data_service = ChartDataService(
     chart_data_provider,
     network_enabled=settings.quote_provider != "mock",
 )
+
+_BENCHMARK_CATALOG: dict[str, str] = {
+    "SH:000300": "沪深300",
+}
+
+
+def _resolve_benchmark_symbol(symbol: str) -> tuple[str, str]:
+    """校验并返回白名单内的基准指数规范代码与展示名称。"""
+    canonical = canonical_symbol(symbol)
+    name = _BENCHMARK_CATALOG.get(canonical)
+    if name is None:
+        raise ValidationError(
+            "不支持的基准指数代码",
+            details={"symbol": symbol, "supported": sorted(_BENCHMARK_CATALOG)},
+        )
+    return canonical, name
+
+
+def _format_benchmark_quote_payload(
+    quote: QuoteSnapshot | None,
+    *,
+    market: str,
+    snapshot_stale: bool,
+) -> dict[str, Any] | None:
+    """将基准指数分时报价快照序列化为前端字典（不绑定本地 securityId）。"""
+    if quote is None:
+        return None
+    currency = currency_for_market(market)
+    return {
+        "symbol": quote.symbol,
+        "securityId": None,
+        "market": market,
+        "currency": currency,
+        "lastPrice": format(quote.last_price, ".6f"),
+        "prevClose": format(quote.prev_close, ".6f") if quote.prev_close is not None else None,
+        "changePct": format(quote.change_pct, ".6f") if quote.change_pct is not None else None,
+        "sourceTime": format_beijing_iso(quote.source_time),
+        "fetchedAt": format_beijing_iso(quote.fetched_at),
+        "provider": quote.provider,
+        "isStale": quote.is_stale or snapshot_stale,
+        "marketSession": quote.market_session,
+        "isEstimated": False,
+        "officialNav": None,
+        "officialNavDate": None,
+        "proxySymbol": None,
+        "proxyName": None,
+        "proxyChangePct": None,
+        "trackingRatio": None,
+    }
+
+
+def _format_chart_bars_payload(bars: Sequence[ChartBar]) -> list[dict[str, Any]]:
+    """将多周期 K 线序列序列化为统一前端 JSON 列表。"""
+    return [
+        {
+            "date": bar.date,
+            "open": format(bar.open, ".6f"),
+            "high": format(bar.high, ".6f"),
+            "low": format(bar.low, ".6f"),
+            "close": format(bar.close, ".6f"),
+            "volume": str(bar.volume),
+            "prevClose": format(bar.prev_close, ".6f") if bar.prev_close is not None else None,
+            "changePct": format(bar.change_pct, ".2f") if bar.change_pct is not None else None,
+            "amplitudePct": (
+                format(bar.amplitude_pct, ".2f") if bar.amplitude_pct is not None else None
+            ),
+        }
+        for bar in bars
+    ]
 
 
 def _format_quote_payload(
@@ -316,20 +391,65 @@ async def read_security_chart(
         "adjust": snapshot.adjust,
         "tradingDate": snapshot.trading_date,
         "asOfDate": snapshot.as_of_date,
-        "bars": [
-            {
-                "date": bar.date,
-                "open": format(bar.open, ".6f"),
-                "high": format(bar.high, ".6f"),
-                "low": format(bar.low, ".6f"),
-                "close": format(bar.close, ".6f"),
-                "volume": str(bar.volume),
-                "prevClose": format(bar.prev_close, ".6f") if bar.prev_close is not None else None,
-                "changePct": format(bar.change_pct, ".2f") if bar.change_pct is not None else None,
-                "amplitudePct": format(bar.amplitude_pct, ".2f") if bar.amplitude_pct is not None else None,
-            }
-            for bar in snapshot.bars
+        "bars": _format_chart_bars_payload(snapshot.bars),
+        "provider": snapshot.provider,
+        "fetchedAt": format_beijing_iso(snapshot.fetched_at),
+        "isStale": snapshot.is_stale,
+        "error": snapshot.error,
+    }
+
+
+@router.get("/market/benchmark/intraday")
+async def read_benchmark_intraday(
+    symbol: str = Query(default="SH:000300"),
+    _current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回白名单基准指数（如沪深300）当日真实分时曲线，跳过长桥且不写入业务表。"""
+    canonical, name = _resolve_benchmark_symbol(symbol)
+    market_code = canonical.split(":", 1)[0]
+    snapshot = await benchmark_intraday_service.read(canonical, allow_longbridge=False)
+    currency = currency_for_market(market_code)
+    return {
+        "symbol": snapshot.symbol,
+        "name": name,
+        "currency": currency,
+        "tradingDate": snapshot.trading_date,
+        "seriesKind": snapshot.series_kind,
+        "points": [
+            {"time": format_beijing_iso(point.time), "price": format(point.price, ".6f")}
+            for point in snapshot.points
         ],
+        "quote": _format_benchmark_quote_payload(
+            snapshot.quote, market=market_code, snapshot_stale=snapshot.is_stale
+        ),
+        "provider": snapshot.provider,
+        "fetchedAt": format_beijing_iso(snapshot.fetched_at),
+        "isStale": snapshot.is_stale,
+        "error": snapshot.error,
+    }
+
+
+@router.get("/market/benchmark/chart")
+async def read_benchmark_chart(
+    period: ChartPeriod = Query(...),
+    symbol: str = Query(default="SH:000300"),
+    _current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回白名单基准指数（如沪深300）多周期 K 线，跳过长桥且仅使用内存缓存。"""
+    canonical, name = _resolve_benchmark_symbol(symbol)
+    market_code = canonical.split(":", 1)[0]
+    snapshot = await chart_data_service.read_symbol(canonical, period, allow_longbridge=False)
+    currency = currency_for_market(market_code)
+    return {
+        "symbol": snapshot.symbol,
+        "name": name,
+        "currency": currency,
+        "period": snapshot.period,
+        "seriesKind": snapshot.series_kind,
+        "adjust": snapshot.adjust,
+        "tradingDate": snapshot.trading_date,
+        "asOfDate": snapshot.as_of_date,
+        "bars": _format_chart_bars_payload(snapshot.bars),
         "provider": snapshot.provider,
         "fetchedAt": format_beijing_iso(snapshot.fetched_at),
         "isStale": snapshot.is_stale,
