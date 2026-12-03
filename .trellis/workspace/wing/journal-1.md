@@ -1026,3 +1026,41 @@ PC 端 Dashboard 分栏选中股票以 route.hash 为单一事实源（#MARKET:S
 ### Status
 
 [OK] **Completed**
+
+
+## Session 43: URL 路径携带账户信息以支持多账户并行查看
+<!-- trellis-session: v=2 fp=1b07bf4d1a036f6f -->
+
+**Date**: 2026-12-03
+**Task**: URL 路径携带账户信息以支持多账户并行查看
+**Branch**: `master`
+
+### Summary
+
+实现前端工作台路径前缀 /a/:accountId（代管态 /u/:userId/a/:accountId）与标签页标题账户名同步，支持多标签页并行查看不同资金账户且互不干扰。
+
+### Main Changes
+
+- 扩展 workspaceRoute.ts 路径解析/拼接与标题格式化工具，覆盖 /u/:userId 与 /a/:accountId 组合
+- 升级 accountsStore 单飞并发去重、按币种回退及被动路由同步不覆写 localStorage（persist: false）
+- 扩展 router 路由表与 beforeEach 统一账户规范化，兼容裸路径、旧 ?accountId= 参数及无同币种账户详情页
+- 联动 App.vue、DashboardPage、SecurityDetailPage、SecurityDetailPanel 导航跳转与重命名后标题实时更新
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5a78673` | feat: 支持 URL 路径携带账户信息以实现多账户并行查看 |
+
+### Testing
+
+- [OK] frontend npm run type-check 与 npm run build 通过
+- [OK] frontend npx playwright test e2e/*.unit.spec.ts 40/40 通过（含 5 项 workspaceRoute 单测）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 在已安装 Playwright Chromium 的环境中运行 e2e/url_account_path.spec.ts 验证浏览器多标签页场景
