@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/market-data-guidelines.md", "reason": "基准行情缓存、长桥隔离与 mock 禁网契约"}
+{"file": ".trellis/spec/frontend/portfolio-detail-guidelines.md", "reason": "个股详情图表轮询、SSE 与多周期 K 线契约"}
+{"file": ".trellis/spec/frontend/mobile-high-density.md", "reason": "移动端 390px 视口高信息密度与零横向溢出契约"}
